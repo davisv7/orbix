@@ -76,9 +76,17 @@ parity and surface the hidden features we actually want.
   `DeleteProfile`. Works with MVNO or foreign-carrier SIMs if modem allows.
 - **Manual network selection** -- `/action/GetNetworkList`, `ManualRegNetwork`,
   `SetNetworkSearchMode`. Scan all cell towers, camp on one.
-- **SIP account management** -- `/action/GetSipaccount`, `ModifySipaccount`,
-  `DeleteSipaccount`. VoIP plumbing is in the firmware; register as a SIP
-  endpoint, make calls over the LTE link.
+- **SIP user-agent (self-shipped)** -- the firmware has admin endpoints
+  + config schema (`/etc/xml/voice/voice_sip_cfg.xml`, blank) + 9 goahead
+  actions (`Get/Set/Modify/DeleteSipaccount`, `Get/SetSipInfos`,
+  `Get/SetVoIPAPNInfos`, `GetVoipConnectInfo`) but no SIP stack installed
+  and `retcode:109` on every call -- vestigial Qualcomm reference-build
+  surface Orbic/Verizon left in. Make it real by shipping pjsua (~1 MB)
+  or baresip (~500 KB) in `/data/hacks/bin/`, config at
+  `/data/hacks/etc/sip.json`, daemon alongside dropbear. Would turn
+  the hotspot into a real SIP endpoint over LTE -- "answer calls on
+  your hotspot" and "VoIP trunk through your mobile plan" territory.
+  **Low priority / high cool factor; deferred until the goahead port is done.**
 - **SIM unlock submission** -- `/action/UnlockSimlock`. For when Verizon
   unlocks the device.
 - **Privacy toggles** -- `/action/SetCWMPInfo`, `SetOmadmServerIp`. Disable
