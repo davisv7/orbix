@@ -38,7 +38,12 @@ const NAV = [
   { group: "Network", items: [
     { id: "adblock",  label: "DNS adblock" },
     { id: "firewall", label: "Firewall" },
+    { id: "portfwd",  label: "Port forwarding" },
     { id: "wireguard",label: "WireGuard" },
+    { id: "wifista",  label: "Wi-Fi client mode" },
+  ]},
+  { group: "Cellular", items: [
+    { id: "apn",      label: "APN profiles" },
   ]},
   { group: "System",  items: [
     { id: "sms",      label: "SMS" },
@@ -434,6 +439,104 @@ function Admin() {
     </div>`;
 }
 
+/* ---------- Generic JSON-dump page: calls an endpoint, pretty-prints ---------- */
+function JsonPage({ title, path, note, fetchOnMount, pollMs }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = async (method = "GET") => {
+    setBusy(true); setErr(null);
+    try {
+      const d = await j(path, { method });
+      setData(d);
+    } catch (e) { setErr(String(e)); }
+    setBusy(false);
+  };
+  useEffect(() => {
+    if (fetchOnMount) load("GET");
+    if (pollMs) { const t = setInterval(() => load("GET"), pollMs); return () => clearInterval(t); }
+  }, []);
+  return html`
+    <div class="pane">
+      <h1>${title}</h1>
+      ${note && html`<p>${note}</p>`}
+      <button class="btn" onClick=${() => load("GET")} disabled=${busy}>${busy ? "Loading..." : "Refresh"}</button>
+      ${err && html`<div style="margin-top:8px"><span class="err">${err}</span></div>`}
+      ${data && html`
+        <h2>Response</h2>
+        <pre style="font: 10px var(--mono); margin: 0; background: #f4f6fb; padding: 8px; border: 1px solid var(--rule); max-height: 500px; overflow:auto">${JSON.stringify(data, null, 2)}</pre>
+      `}
+    </div>`;
+}
+
+function Firewall()     { return html`<${JsonPage} title="Firewall" path="/api/v1/firewall" note="Current firewall configuration. Rules editor coming next." fetchOnMount=${true} />`; }
+function PortForward()  { return html`<${JsonPage} title="Port forwarding" path="/api/v1/firewall/portforward" fetchOnMount=${true} />`; }
+function APN()          { return html`<${JsonPage} title="APN profiles" path="/api/v1/apn/profiles" note="The firmware supports custom APNs; the stock UI doesn't expose this. Create/edit UI coming." fetchOnMount=${true} />`; }
+
+function WifiStation() {
+  const [scan, setScan] = useState(null);
+  const [info, setInfo] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { j("/api/v1/wifi/station/info").then(setInfo).catch(() => {}); }, []);
+  const doScan = async () => {
+    setBusy(true);
+    try {
+      const r = await j("/api/v1/wifi/station/scan", { method:"POST" });
+      setScan(r);
+    } catch (e) { setScan({ error: String(e) }); }
+    setBusy(false);
+  };
+  return html`
+    <div class="pane">
+      <h1>Wi-Fi client mode</h1>
+      <p>Use someone else's Wi-Fi as the WAN uplink instead of the cellular connection. Hidden in the stock UI.</p>
+      <h2>Current station status</h2>
+      ${info ? html`<pre style="font: 10px var(--mono); background: #f4f6fb; padding: 8px; border: 1px solid var(--rule);">${JSON.stringify(info, null, 2)}</pre>` : html`<p>Loading...</p>`}
+    </div>
+    <div class="pane">
+      <h2>Scan nearby networks</h2>
+      <button class="btn primary" onClick=${doScan} disabled=${busy}>${busy ? "Scanning..." : "Scan"}</button>
+      ${scan && html`<pre style="font: 10px var(--mono); margin-top:8px; background: #f4f6fb; padding: 8px; border: 1px solid var(--rule); max-height:400px; overflow:auto">${JSON.stringify(scan, null, 2)}</pre>`}
+    </div>`;
+}
+
+function Logs() {
+  const [files, setFiles] = useState([]);
+  const [selected, setSelected] = useState("");
+  const [body, setBody] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => { j("/api/v1/system/logs").then(setFiles).catch(e => setErr(String(e))); }, []);
+  const open = async (p) => {
+    setSelected(p); setBody(null); setErr(null);
+    try {
+      const d = await j(`/api/v1/system/logs?file=${encodeURIComponent(p)}&lines=300`);
+      setBody(d);
+    } catch (e) { setErr(String(e)); }
+  };
+  return html`
+    <div class="pane">
+      <h1>Logs</h1>
+      <table class="table" style="margin-bottom:8px">
+        <thead><tr><th>Log</th><th>Path</th><th>Size</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          ${files.map(f => html`
+            <tr>
+              <td>${f.name}</td>
+              <td><code>${f.path}</code></td>
+              <td class="num">${f.exists ? f.size : "-"}</td>
+              <td>${f.exists ? html`<span class="ok">exists</span>` : html`<span class="status-off">missing</span>`}</td>
+              <td><button class="btn" disabled=${!f.exists} onClick=${() => open(f.path)}>Tail</button></td>
+            </tr>`)}
+        </tbody>
+      </table>
+      ${selected && html`
+        <h2>${selected}</h2>
+        ${err && html`<div class="err">${err}</div>`}
+        ${body && html`<pre style="font: 10px var(--mono); background: #0e0d0b; color: #c3c0b5; padding: 8px; border: 1px solid var(--rule); max-height: 480px; overflow:auto">${body.lines.join("\n")}</pre>`}
+      `}
+    </div>`;
+}
+
 /* ---------- Router ---------- */
 function App() {
   const [page, setPage] = useState(() => (location.hash || "#home").slice(1) || "home");
@@ -481,6 +584,11 @@ function App() {
     case "sms":     content = html`<${SMS} />`; break;
     case "ussd":    content = html`<${USSD} />`; break;
     case "admin":   content = html`<${Admin} />`; break;
+    case "firewall":content = html`<${Firewall} />`; break;
+    case "portfwd": content = html`<${PortForward} />`; break;
+    case "apn":     content = html`<${APN} />`; break;
+    case "wifista": content = html`<${WifiStation} />`; break;
+    case "logs":    content = html`<${Logs} />`; break;
     default:        content = html`<${Placeholder} id=${page} />`;
   }
 
