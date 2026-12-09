@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -52,17 +53,82 @@ func readFirewallXML(path string) (*firewallXML, error) {
 }
 
 // GET /api/v1/firewall/portforward -- port forwarding rules.
-// Internals: /action/GetPortFwdCfg if it exists; otherwise falls back.
+// Native: parses `iptables -t nat -S PREROUTING_PORTFORWARDING` on the
+// device, where QCMAP installs each port forward as a DNAT rule. Falls
+// back to goahead if iptables isn't readable or we don't recognize
+// the rule shape.
 func portForwardGet(w http.ResponseWriter, r *http.Request) {
+	if rules, err := readPortForwardRules(); err == nil {
+		writeJSON(w, 200, map[string]any{
+			"source":          "native-iptables",
+			"portForwardList": rules,
+		})
+		return
+	}
 	var resp any
-	if err := gaCall("/action/GetPortFwdCfg", nil, &resp); err != nil {
-		// not every FW has this specific name; probe common aliases
-		for _, p := range []string{"/action/GetPortForwardingCfg", "/action/GetPortMapCfg"} {
+	if err := gaCall("/action/GetPortForwardCfg", nil, &resp); err != nil {
+		for _, p := range []string{"/action/GetPortFwdCfg", "/action/GetPortForwardingCfg", "/action/GetPortMapCfg"} {
 			if err2 := gaCall(p, nil, &resp); err2 == nil { writeJSON(w, 200, resp); return }
 		}
 		writeErr(w, 502, err.Error()); return
 	}
 	writeJSON(w, 200, resp)
+}
+
+type portForwardRule struct {
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	WanPort  string `json:"wanport"`
+	LanIP    string `json:"lanip"`
+	LanPort  string `json:"lanport"`
+	Status   int    `json:"status"`
+}
+
+// readPortForwardRules shells out to iptables and parses DNAT entries.
+// Each stock port-forward rule looks like:
+//
+//   -A PREROUTING_PORTFORWARDING ! -i bridge0 -p tcp -m tcp --dport 8080 \
+//      -j DNAT --to-destination 192.168.1.10:80
+func readPortForwardRules() ([]portForwardRule, error) {
+	out, err := exec.Command("iptables", "-t", "nat", "-S", "PREROUTING_PORTFORWARDING").Output()
+	if err != nil { return nil, err }
+	var rules []portForwardRule
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "-A ") || !strings.Contains(line, "-j DNAT") {
+			continue
+		}
+		fields := strings.Fields(line)
+		var r portForwardRule
+		r.Status = 1
+		for i := 0; i < len(fields); i++ {
+			switch fields[i] {
+			case "-p":
+				if i+1 < len(fields) { r.Protocol = fields[i+1] }
+			case "--dport":
+				if i+1 < len(fields) { r.WanPort = fields[i+1] }
+			case "--to-destination":
+				if i+1 < len(fields) {
+					dst := fields[i+1]
+					if j := strings.LastIndex(dst, ":"); j >= 0 {
+						r.LanIP = dst[:j]; r.LanPort = dst[j+1:]
+					} else {
+						r.LanIP = dst
+					}
+				}
+			case "-m":
+				// skip module arg
+				i++
+			}
+		}
+		// QCMAP doesn't embed a human name in the iptables rule; expose the
+		// rule number as a placeholder so the UI table has something unique.
+		r.Name = fmt.Sprintf("rule-%d", len(rules)+1)
+		rules = append(rules, r)
+	}
+	// An empty chain is a valid result -- caller should not fall back.
+	if rules == nil { rules = []portForwardRule{} }
+	return rules, nil
 }
 
 // GET /api/v1/apn/profiles -- current APN profile list.

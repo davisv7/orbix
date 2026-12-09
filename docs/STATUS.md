@@ -41,18 +41,18 @@
 
 | Endpoint | Calls stock | Native? |
 |---|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | no — modem AT/QMI port TODO |
-| GET /api/v1/sms/inbox                 | GetSmsBoxInfo | no — AT+CMGL port TODO |
-| POST /api/v1/sms/send                 | SendSmsMessage | no — AT+CMGS port TODO |
-| POST /api/v1/ussd/dial                | UssdOrigReq | no — AT+CUSD port TODO |
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT+CPIN/CSQ/COPS/CREG cover SIM, signal, operator, roaming; goahead fills DialStatus, InternetMode, VoLTE, NetworkType, PIN/PUK try counts |
+| GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **yes** — native AT+CMGL (text mode) |
+| POST /api/v1/sms/send                 | SendSmsMessage | **yes** — native two-stage AT+CMGS |
+| POST /api/v1/ussd/dial                | UssdOrigReq | **yes** — native AT+CUSD |
 | POST /api/v1/system/reboot            | reboot | **yes** — exec /sbin/reboot |
 | GET /api/v1/firewall                  | GetFirewallCfg | **yes** — reads /data/mobileap_firewall.xml |
-| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) | partial — XML read path TODO |
+| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) | **yes** — parses `iptables -t nat -S PREROUTING_PORTFORWARDING` |
 | GET /api/v1/apn/profiles              | GetProfile | partial — XML read path TODO |
-| POST /api/v1/wifi/station/scan        | WifiStationScan | no — wpa_cli scan port TODO |
-| GET /api/v1/wifi/station/info         | GetWifiStationInfo | no — wpa_cli status port TODO |
-| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | no — hostapd reload port TODO |
-| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | no — hostapd conf parse TODO |
+| POST /api/v1/wifi/station/scan        | WifiStationScan | no — needs QCMAP WiFi driver access (no wpa_cli on device) |
+| GET /api/v1/wifi/station/info         | GetWifiStationInfo | no — same |
+| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | no — QCMAP owns the persistent state; raw hostapd writes get clobbered |
+| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | no — same |
 | POST /api/v1/admin/password           | ModifyPassword | no — update /etc/shadow or local creds file TODO |
 | GET+POST /api/v1/privacy/carrier-mgmt | GetCWMPInfo + GetOmadmServerIp (+ Set) | no — config file port TODO |
 | /api/v1/raw/{action|goform}/<name>    | generic passthrough to any of the 164 stock endpoints | n/a — escape hatch, keep |
