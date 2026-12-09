@@ -835,6 +835,145 @@ function Privacy() {
     </div>`;
 }
 
+/* ---------- WireGuard ---------- */
+function fmtBytes2(n) {
+  if (!n) return "0";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n/1024).toFixed(1) + " KB";
+  if (n < 1073741824) return (n/1048576).toFixed(1) + " MB";
+  return (n/1073741824).toFixed(2) + " GB";
+}
+function fmtHandshake(t) {
+  if (!t) return "never";
+  const now = Math.floor(Date.now()/1000);
+  const ago = now - t;
+  if (ago < 60) return ago + "s ago";
+  if (ago < 3600) return Math.floor(ago/60) + "m ago";
+  if (ago < 86400) return Math.floor(ago/3600) + "h ago";
+  return Math.floor(ago/86400) + "d ago";
+}
+
+function Wireguard() {
+  const [status, setStatus] = useState(null);
+  const [err, setErr] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [newPeer, setNewPeer] = useState({ publicKey:"", endpoint:"", allowedIPs:"", persistentKeepalive:0 });
+  const [genkey, setGenkey] = useState(null);
+
+  const load = async () => {
+    try { setStatus(await j("/api/v1/wireguard")); setErr(null); }
+    catch (e) { setErr(String(e)); }
+  };
+  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, []);
+
+  const addPeer = async (e) => {
+    e.preventDefault();
+    try {
+      await j("/api/v1/wireguard/peers", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ peer: {
+          publicKey: newPeer.publicKey,
+          endpoint: newPeer.endpoint || undefined,
+          allowedIPs: newPeer.allowedIPs.split(",").map(s=>s.trim()).filter(Boolean),
+          persistentKeepalive: parseInt(newPeer.persistentKeepalive) || 0,
+        }})
+      });
+      setAdding(false);
+      setNewPeer({ publicKey:"", endpoint:"", allowedIPs:"", persistentKeepalive:0 });
+      load();
+    } catch(e) { alert("Add failed: " + e); }
+  };
+
+  const removePeer = async (pub) => {
+    if (!confirm("Remove peer " + pub.slice(0,16) + "..?")) return;
+    try { await j("/api/v1/wireguard/peers/" + encodeURIComponent(pub), { method:"DELETE" }); load(); }
+    catch(e) { alert("Remove failed: " + e); }
+  };
+
+  const doGenkey = async () => {
+    try { setGenkey(await j("/api/v1/wireguard/genkey", { method:"POST" })); }
+    catch(e) { alert("genkey failed: " + e); }
+  };
+
+  const cycleIf = async (op) => {
+    try { await j("/api/v1/wireguard/" + op, { method:"POST" }); load(); }
+    catch(e) { alert(op + " failed: " + e); }
+  };
+
+  if (err) return html`<div class="pane"><h1>WireGuard</h1><p class="err">${err}</p></div>`;
+  if (!status) return html`<div class="pane"><h1>WireGuard</h1><p>Loading...</p></div>`;
+
+  return html`
+    <div class="pane">
+      <h1>WireGuard</h1>
+      <p>In-kernel WireGuard on the RC400L. Modules: <code>udp_tunnel.ko</code>,
+         <code>ip6_udp_tunnel.ko</code>, <code>wireguard.ko</code> built from Qualcomm's
+         msm-3.18 tree.</p>
+      <div class="kv">
+        <div class="k">Interface</div>  <div class="v">${status.interface}</div>
+        <div class="k">Status</div>
+          <div class="v">${status.running
+            ? html`<span class="led led-on"></span><span class="ok">up</span>`
+            : html`<span class="led led-off"></span><span class="status-off">down</span>`}</div>
+        <div class="k">Address</div>    <div class="v">${status.address || "(none)"}</div>
+        <div class="k">Listen port</div><div class="v">${status.listenPort || "—"}</div>
+        <div class="k">Public key</div> <div class="v" style="word-break:break-all">${status.publicKey || "(none)"}</div>
+      </div>
+      <div style="margin-top:10px">
+        <button class="btn" onClick=${() => cycleIf("up")}>wg-reload (re-apply conf)</button>
+        <button class="btn" onClick=${() => cycleIf("down")} style="margin-left:6px">Tear down</button>
+      </div>
+    </div>
+
+    <div class="pane">
+      <h2>Peers (${status.peers.length})</h2>
+      ${status.peers.length === 0 ? html`<p class="status-off">No peers configured.</p>` : html`
+        <table class="table">
+          <thead><tr><th>Public key</th><th>Endpoint</th><th>Allowed IPs</th><th>Handshake</th><th class="num">RX</th><th class="num">TX</th><th>Keepalive</th><th></th></tr></thead>
+          <tbody>
+            ${status.peers.map(p => html`<tr>
+              <td style="word-break:break-all;max-width:220px"><code>${p.publicKey.slice(0, 20)}…${p.publicKey.slice(-4)}</code></td>
+              <td class="num">${p.endpoint || "—"}</td>
+              <td>${(p.allowedIPs || []).join(", ") || "—"}</td>
+              <td>${fmtHandshake(p.latestHandshake)}</td>
+              <td class="num">${fmtBytes2(p.rxBytes)}</td>
+              <td class="num">${fmtBytes2(p.txBytes)}</td>
+              <td class="num">${p.persistentKeepalive ? p.persistentKeepalive + "s" : "—"}</td>
+              <td><button class="btn" onClick=${() => removePeer(p.publicKey)}>Remove</button></td>
+            </tr>`)}
+          </tbody>
+        </table>
+      `}
+      <div style="margin-top:8px">
+        ${adding
+          ? html`<button class="btn" onClick=${() => setAdding(false)}>Cancel</button>`
+          : html`<button class="btn primary" onClick=${() => setAdding(true)}>Add peer</button>`}
+        ${!adding && html`<button class="btn" onClick=${doGenkey} style="margin-left:6px">Generate keypair (for a new client)</button>`}
+      </div>
+      ${genkey && html`
+        <h3>New keypair (save these; the private key is not stored)</h3>
+        <div class="kv">
+          <div class="k">Private</div><div class="v" style="word-break:break-all;user-select:all">${genkey.privateKey}</div>
+          <div class="k">Public</div> <div class="v" style="word-break:break-all;user-select:all">${genkey.publicKey}</div>
+        </div>
+      `}
+      ${adding && html`
+        <h3 style="margin-top:10px">New peer</h3>
+        <form onSubmit=${addPeer}>
+          <div class="field"><label>Public key</label>
+            <input type="text" value=${newPeer.publicKey} onInput=${e => setNewPeer({...newPeer, publicKey: e.target.value})} style="width:380px" /></div>
+          <div class="field"><label>Endpoint (ip:port, optional for roadwarrior)</label>
+            <input type="text" value=${newPeer.endpoint} onInput=${e => setNewPeer({...newPeer, endpoint: e.target.value})} placeholder="203.0.113.5:51820" /></div>
+          <div class="field"><label>Allowed IPs (comma-separated CIDRs)</label>
+            <input type="text" value=${newPeer.allowedIPs} onInput=${e => setNewPeer({...newPeer, allowedIPs: e.target.value})} placeholder="10.44.0.2/32" /></div>
+          <div class="field"><label>Persistent keepalive (seconds, 0 = off)</label>
+            <input type="text" value=${newPeer.persistentKeepalive} onInput=${e => setNewPeer({...newPeer, persistentKeepalive: e.target.value})} /></div>
+          <button class="btn primary" type="submit">Add</button>
+        </form>
+      `}
+    </div>`;
+}
+
 /* ---------- Router ---------- */
 function App() {
   const [page, setPage] = useState(() => (location.hash || "#home").slice(1) || "home");
@@ -886,6 +1025,7 @@ function App() {
     case "portfwd": content = html`<${PortForward} />`; break;
     case "apn":     content = html`<${APN} />`; break;
     case "wifista": content = html`<${WifiStation} />`; break;
+    case "wireguard": content = html`<${Wireguard} />`; break;
     case "logs":    content = html`<${Logs} />`; break;
     case "display": content = html`<${Display} />`; break;
     case "atcon":   content = html`<${ATConsole} />`; break;
