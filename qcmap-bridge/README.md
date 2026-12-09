@@ -135,3 +135,67 @@ structs. Public RE references exist for the same chip family at
 - `GetWWANPolicy` / `SetWWANPolicy` — current APN config.
 - `GetStaticNatConfig` / `AddStaticNatEntry` / `DeleteStaticNatEntry` —
   port forwarding CRUD (today we only read via iptables).
+
+---
+
+## Follow-up (2026-12-09)
+
+**Captured the actual wire protocol.** See `captures/` for hex+ascii
+dumps of goahead<->cpe_daemon traffic for three `/api/v1/*` endpoints.
+
+Key findings:
+
+- The IPC is **binary, not XML**. The strings in `libipcs_msg.so`
+  (`ipcs_xmlAddChildNode`, etc.) are a leftover from a different
+  Qualcomm reference design -- the actual encoding is a custom
+  fixed-header + variable-body framing.
+- Request/response share an **8-byte header**: `[u32 type][u32 len]`.
+  Server hello is `type=0x0a`, client request is `type=0x14`,
+  server response starts with magic `0xb6f72564` (little-endian).
+- Request body starts with `[u32 src_task_id][u32 dst_task_id]
+  [u32 msg_id][0xffffffff][16 zero bytes]`. The URL (`/action/...`)
+  appears as ASCII inside the body for actions with path args.
+- Response body contains the JSON-ish response data as ASCII mixed
+  with binary length fields.
+
+Next step: write a minimal Go client that opens
+`/tmp/MY_SOCKET` as a UDS, emits the right request bytes per
+endpoint, and parses the response. That replaces every remaining
+goahead-backed endpoint in one pass.
+
+## Build + deploy of the LD_PRELOAD shim
+
+```sh
+./build-shim.sh                        # builds build/ipcs_trace.so
+# install wrapper that forces LD_PRELOAD on every goahead respawn
+ssh root@device '
+    cp /usr/bin/goahead /usr/bin/goahead.real &&
+    cat > /usr/bin/goahead <<EOF
+#!/bin/sh
+exec env LD_PRELOAD=/data/hacks/bin/ipcs_trace.so /usr/bin/goahead.real "$@"
+EOF
+    chmod +x /usr/bin/goahead
+'
+# push the shim
+scp build/ipcs_trace.so root@device:/data/hacks/bin/
+# kill goahead; cpe_daemon respawns through the wrapper with shim loaded
+ssh root@device 'killall goahead; sleep 2; pidof goahead.real'
+# trigger any orbix-api endpoint that goes through goahead; watch:
+ssh root@device 'cat /tmp/ipcs_trace.log'
+```
+
+## Soft-float cross-compile notes
+
+The nixpkgs cross toolchain is `armv7l-unknown-linux-gnueabihf`
+(hard-float). The RC400L firmware is soft-float. LD_PRELOAD refuses
+to load a hard-float `.so` into a soft-float process ("cannot be
+preloaded"). Workaround baked into `build-shim.sh`:
+
+1. Compile with `-mfloat-abi=softfp`.
+2. Provide a dummy `gnu/stubs-soft.h` (nix glibc headers only ship
+   `stubs-hard.h`).
+3. After link, patch byte 37 of the ELF header `0x04` -> `0x00` to
+   clear the hard-float flag. GCC still emits it with softfp.
+4. Avoid any libc fn newer than GLIBC_2.4 (device has glibc 2.22).
+   The shim uses `syscall(SYS_...)` directly for sendto/read/write
+   etc., so there's no dlsym involvement at all.
