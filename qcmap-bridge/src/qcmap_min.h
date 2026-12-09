@@ -27,6 +27,11 @@ enum qmi_error_type_v01 { QMI_ERR_PLACEHOLDER = 0 };
 // WWAN status: also a named enum, same rationale.
 enum qcmap_msgr_wwan_status_enum_v01 { QCMAP_WWAN_STATUS_PLACEHOLDER = 0 };
 
+// Net policy struct: 120 bytes. Layout will be reverse-engineered
+// from a live hex dump; we only need the type name here so g++
+// mangles the arg correctly as P30qcmap_msgr_net_policy_info_v01.
+struct qcmap_msgr_net_policy_info_v01 { uint8_t _raw[120]; };
+
 // Indication callback signature from the constructor:
 //   void (*)(qmi_client_struct*, unsigned int, void*, unsigned int, void*)
 struct qmi_client_struct;
@@ -49,4 +54,6 @@ public:
 	int GetIPv6State(uint8_t* state, qmi_error_type_v01* err);
 	int GetWebserverWWANAccess(uint8_t* allowed, qmi_error_type_v01* err);
 	int SetWebserverWWANAccess(uint8_t  allowed, qmi_error_type_v01* err);
+
+	int GetWWANPolicy(qcmap_msgr_net_policy_info_v01* policy, qmi_error_type_v01* err);
 };

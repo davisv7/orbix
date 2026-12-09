@@ -53,13 +53,55 @@ Then use the orbix Makefile's `deploy` target to push the binary to
 4. Add a Go wrapper in `backend/qcmap.go`.
 5. `make deploy` and test.
 
-## Known-working methods
+## Current status: links but fails service discovery
 
-- `GetRoaming` / `SetRoaming`
-- `GetFirewall`
-- `GetWWANStatus`
-- `GetIPv4State`
-- `GetWebserverWWANAccess`
+The binary builds, loads libqcmap_client, and constructs `QCMAP_Client`
+successfully. Method calls return failure (rc=0, err=0) because
+`qmi_client_get_service_list` finds **zero** instances of QCMAP_MSGR
+on this firmware.
+
+Root cause: `/etc/qmi_fw.conf` is stripped. libqmi_cci reads that file
+to know which transport plugins to use beyond the default `qmux`.
+Without it, libqmi_cci only looks on the modem's qmux socket for
+services. QCMAP_MSGR is a *local* QMI service — `QCMAP_ConnectionManager`
+registers via libqmi_csi and publishes on the UDS socket
+`/data/qcmap_qmi_service_file`, which libqmi_cci has no way to find.
+
+Goahead itself sidesteps this: it doesn't use libqcmap_client, it uses
+libqcmapipc (which only exports the IDL; the actual IPC machinery is
+inlined into the goahead binary and talks to that UDS directly).
+
+## Where to go next (ordered by effort)
+
+1. **Reconstruct `/etc/qmi_fw.conf`.** Study libqmi_cci to find its
+   parser. Known Qualcomm format includes a per-service transport
+   plugin spec; without a reference config from a working QCOM BSP,
+   this is RE-from-strings only.
+2. **Talk to `/data/qcmap_qmi_service_file` directly.** Skip libqmi
+   and libqcmap_client. Observe goahead's wire protocol (snoop by
+   attaching to the UDS as a listener before goahead connects, or
+   replay captured bytes).
+3. **Clean-room pure-Go QMUX client.** Avoid libqmi entirely; this
+   path (the earlier "Path B" suggestion) was dismissed as more
+   effort than Path A, but it has become the shortest remaining path
+   since Path A ran into a firmware stripping issue, not a code gap.
+
+## Known signatures (for future lift)
+
+Tested; segfault on firmware is in the dtor only (ctor + call work
+mechanically, but the QMI layer underneath returns no service):
+
+- `GetRoaming(uint8_t*, qmi_error_type_v01*)` -> int (1 ok, 0 fail)
+- `SetRoaming(uint8_t,  qmi_error_type_v01*)` -> int
+- `GetFirewall(uint8_t*, uint8_t*, qmi_error_type_v01*)` -> int
+- `GetWWANStatus(uint32_t*, uint32_t*, qmi_error_type_v01*)` -> int
+- `GetIPv4State(uint8_t*, qmi_error_type_v01*)` -> int
+- `GetWebserverWWANAccess(uint8_t*, qmi_error_type_v01*)` -> int
+- `GetWWANPolicy(void* [120 bytes], qmi_error_type_v01*)` -> int.
+  Response struct is 120 bytes at offset +16 of a 136-byte QMI
+  response buffer; copied in via memcpy only if the optional-TLV
+  presence byte at offset +8 is 1. Request is zero bytes (QMI msg_id
+  0x50).
 
 ## Methods still to do
 

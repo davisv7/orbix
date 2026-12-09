@@ -41,8 +41,8 @@
 
 | Endpoint | Calls stock | Native? |
 |---|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT+CPIN/CSQ/COPS/CREG for SIM/signal/operator/roaming; **qcmap_bridge GetWWANStatus** for DialStatus; **qcmap_bridge GetRoaming** for dataRoamingAllowed; goahead still fills InternetMode, VoLTE, NetworkType, PIN/PUK try counts |
-| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | **yes** — qcmap_bridge SetRoaming (goahead fallback preserved) |
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT+CPIN/CSQ/COPS/CREG for SIM/signal/operator/roaming; goahead still fills DialStatus, InternetMode, VoLTE, NetworkType, PIN/PUK try counts (qcmap_bridge scaffolded but blocked on service discovery — see qcmap-bridge/README.md) |
+| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | no — same blocker as above |
 | GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **yes** — native AT+CMGL (text mode) |
 | POST /api/v1/sms/send                 | SendSmsMessage | **yes** — native two-stage AT+CMGS |
 | POST /api/v1/ussd/dial                | UssdOrigReq | **yes** — native AT+CUSD |
