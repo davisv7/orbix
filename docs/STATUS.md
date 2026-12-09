@@ -39,22 +39,23 @@
 
 ### Goahead-backed (orbix-api calls localhost:80 internally)
 
-| Endpoint | Calls stock |
-|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo |
-| GET /api/v1/sms/inbox                 | GetSmsBoxInfo |
-| POST /api/v1/sms/send                 | SendSmsMessage |
-| POST /api/v1/ussd/dial                | UssdOrigReq |
-| POST /api/v1/system/reboot            | reboot |
-| GET /api/v1/firewall                  | GetFirewallCfg |
-| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) |
-| GET /api/v1/apn/profiles              | GetProfile |
-| POST /api/v1/wifi/station/scan        | WifiStationScan |
-| GET /api/v1/wifi/station/info         | GetWifiStationInfo |
-| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (TODO: encode securitykey server-side) |
-| POST /api/v1/admin/password           | ModifyPassword |
-| GET+POST /api/v1/privacy/carrier-mgmt | GetCWMPInfo + GetOmadmServerIp (+ Set) |
-| /api/v1/raw/{action|goform}/<name>    | generic passthrough to any of the 164 stock endpoints |
+| Endpoint | Calls stock | Native? |
+|---|---|---|
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | no — modem AT/QMI port TODO |
+| GET /api/v1/sms/inbox                 | GetSmsBoxInfo | no — AT+CMGL port TODO |
+| POST /api/v1/sms/send                 | SendSmsMessage | no — AT+CMGS port TODO |
+| POST /api/v1/ussd/dial                | UssdOrigReq | no — AT+CUSD port TODO |
+| POST /api/v1/system/reboot            | reboot | **yes** — exec /sbin/reboot |
+| GET /api/v1/firewall                  | GetFirewallCfg | **yes** — reads /data/mobileap_firewall.xml |
+| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) | partial — XML read path TODO |
+| GET /api/v1/apn/profiles              | GetProfile | partial — XML read path TODO |
+| POST /api/v1/wifi/station/scan        | WifiStationScan | no — wpa_cli scan port TODO |
+| GET /api/v1/wifi/station/info         | GetWifiStationInfo | no — wpa_cli status port TODO |
+| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | no — hostapd reload port TODO |
+| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | no — hostapd conf parse TODO |
+| POST /api/v1/admin/password           | ModifyPassword | no — update /etc/shadow or local creds file TODO |
+| GET+POST /api/v1/privacy/carrier-mgmt | GetCWMPInfo + GetOmadmServerIp (+ Set) | no — config file port TODO |
+| /api/v1/raw/{action|goform}/<name>    | generic passthrough to any of the 164 stock endpoints | n/a — escape hatch, keep |
 
 ## Frontend pages
 

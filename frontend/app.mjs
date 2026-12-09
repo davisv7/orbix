@@ -3,8 +3,26 @@ import { useState, useEffect, useCallback } from "preact/hooks";
 import htm from "htm/preact";
 const html = htm.bind(h);
 
+const AUTH_KEY = "orbix.token";
+function getStoredToken() {
+  try { return localStorage.getItem(AUTH_KEY) || ""; } catch { return ""; }
+}
+function setStoredToken(t) {
+  try { if (t) localStorage.setItem(AUTH_KEY, t); else localStorage.removeItem(AUTH_KEY); } catch {}
+}
+// auth gate state (set once at boot, flipped by j() when it sees a 401)
+let authNeeded = false;
+let authNotify = () => {};
 async function j(path, opts) {
-  const r = await fetch(path, { cache: "no-store", ...opts });
+  opts = opts || {};
+  const headers = { ...(opts.headers || {}) };
+  const tok = getStoredToken();
+  if (tok) headers["X-Orbix-Token"] = tok;
+  const r = await fetch(path, { cache: "no-store", ...opts, headers });
+  if (r.status === 401) {
+    authNeeded = true; authNotify();
+    throw new Error(`${path}: 401 (auth required)`);
+  }
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   const ct = r.headers.get("content-type") || "";
   return ct.includes("json") ? r.json() : r.text();
@@ -151,35 +169,95 @@ function Home({ info, stats, wifi }) {
     </div>`;
 }
 
-function Wifi({ wifi }) {
+const SECURITY_MODES = [
+  {v: 0, l: "Open (no password)"},
+  {v: 1, l: "WEP"},
+  {v: 2, l: "WPA-PSK"},
+  {v: 3, l: "WPA2-PSK (AES)"},
+  {v: 4, l: "WPA/WPA2-PSK Mixed (legacy)"},
+];
+
+function Wifi() {
+  const [raw, setRaw] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [err, setErr] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState(null);
+
+  const load = async () => {
+    try {
+      // GetWirelessInfo with decoded securitykey (plaintext) so we can edit inline.
+      const full = await j("/api/v1/wifi/ssids/full");
+      setRaw(full);
+      setDraft(JSON.parse(JSON.stringify(full.wifiList || [])));
+      setErr(null);
+    } catch (e) { setErr(String(e)); }
+  };
+  useEffect(() => { load(); }, []);
+
+  const update = (i, k, v) => {
+    const next = draft.slice();
+    next[i] = {...next[i], [k]: v};
+    setDraft(next);
+  };
+
+  const save = async () => {
+    if (!confirm("Apply Wi-Fi changes? The network will drop for 5-10s.")) return;
+    setSaving(true); setMsg(null);
+    try {
+      // securitykey values in draft are plaintext (server decoded them on GET);
+      // our backend re-encodes them server-side before SetWirelessInfo.
+      const r = await j("/api/v1/wifi/ssids/set", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ wifiList: draft })
+      });
+      setMsg(r.retcode === 0 ? "Applied." : "retcode " + JSON.stringify(r));
+      setTimeout(load, 3000);
+    } catch (e) { setMsg("Error: " + e); }
+    setSaving(false);
+  };
+
+  if (err) return html`<div class="pane"><h1>Wireless</h1><p class="err">${err}</p></div>`;
+  if (!draft) return html`<div class="pane"><h1>Wireless</h1><p>Loading...</p></div>`;
+
+  const bandLabel = (s) => s.band === 0 || s.freqband === 0 ? "2.4 GHz" : "5 GHz";
+  const slotName = (i) => i < 2 ? (i === 0 ? "Primary 2.4 GHz" : "Primary 5 GHz")
+                                 : ("Guest AP " + (i - 1));
+
   return html`
     <div class="pane">
       <h1>Wireless</h1>
-      <p>Four SSID slots: two primary bands (2.4GHz / 5GHz) and two guest APs. Guest APs
-      aren't exposed in the stock UI but are plumbed into QCMAP; <b>orbix</b> surfaces them.</p>
+      <p>Four SSID slots. Primary bands + two guest APs (QCMAP-plumbed, hidden in the stock UI).
+         Changes apply immediately -- expect a few seconds of disruption.</p>
     </div>
+    ${draft.map((s, i) => html`
+      <div class="pane">
+        <h2>Slot ${i}: ${slotName(i)} (${bandLabel(s)})</h2>
+        <div class="field">
+          <label><input type="checkbox" checked=${s.ssidstatus === 1} onChange=${e => update(i, "ssidstatus", e.target.checked ? 1 : 0)} /> Enabled</label>
+        </div>
+        <div class="field"><label>SSID</label>
+          <input type="text" value=${s.ssid} onInput=${e => update(i, "ssid", e.target.value)} maxlength="32" /></div>
+        <div class="field"><label>Security</label>
+          <select value=${s.securitymode} onChange=${e => update(i, "securitymode", parseInt(e.target.value))}>
+            ${SECURITY_MODES.map(m => html`<option value=${m.v} selected=${m.v === s.securitymode}>${m.l}</option>`)}
+          </select></div>
+        <div class="field"><label>Password (shown decoded; edit to change)</label>
+          <input type="text" value=${s.securitykey ?? ""} onInput=${e => update(i, "securitykey", e.target.value)} placeholder="8-63 chars" maxlength="63" />
+        </div>
+        <div class="field">
+          <label><input type="checkbox" checked=${s.broadcast === 1} onChange=${e => update(i, "broadcast", e.target.checked ? 1 : 0)} /> Broadcast SSID (visible)</label>
+          <label style="margin-left: 16px"><input type="checkbox" checked=${s.apisolate === 1} onChange=${e => update(i, "apisolate", e.target.checked ? 1 : 0)} /> AP isolation (clients can't see each other)</label>
+          <label style="margin-left: 16px"><input type="checkbox" checked=${s.wmmenable === 1} onChange=${e => update(i, "wmmenable", e.target.checked ? 1 : 0)} /> WMM (QoS)</label>
+        </div>
+        <div class="field"><label>Max clients</label>
+          <input type="text" value=${s.maxuser} onInput=${e => update(i, "maxuser", parseInt(e.target.value) || 1)} style="width: 60px" /></div>
+      </div>
+    `)}
     <div class="pane">
-      <h2>SSIDs</h2>
-      <table class="table">
-        <thead><tr><th>Slot</th><th>Name</th><th>SSID</th><th>Status</th><th>Security</th><th>Broadcast</th></tr></thead>
-        <tbody>
-          ${(wifi || []).map(s => html`
-            <tr>
-              <td class="num">${s.slot}</td>
-              <td>${s.name}</td>
-              <td>${s.ssid || html`<span class="status-off">(unset)</span>`}</td>
-              <td>${s.enabled
-                ? html`<span class="led led-on"></span><span class="ok">on</span>`
-                : html`<span class="led led-off"></span><span class="status-off">off</span>`}</td>
-              <td>${s.security}</td>
-              <td>${s.broadcast ? "visible" : "hidden"}</td>
-            </tr>`)}
-        </tbody>
-      </table>
-      <p style="margin-top: 10px; color: var(--ink-mute); font-size: 10px;">
-      Edit / enable / disable: coming soon. Current factory defaults are now WPA2-AES
-      (was WPA/WPA2 Mixed); re-factory-resetting the device preserves this.
-      </p>
+      <button class="btn primary" onClick=${save} disabled=${saving}>${saving ? "Saving..." : "Apply all"}</button>
+      <button class="btn" onClick=${load} style="margin-left: 8px">Revert / reload</button>
+      ${msg && html`<div style="margin-top:8px"><code>${msg}</code></div>`}
     </div>`;
 }
 
@@ -305,12 +383,24 @@ const DIAL_STATE = {100001:"idle", 100002:"connected", 100003:"disconnecting", 1
 function Signal() {
   const [ci, setCi] = useState(null);
   const [err, setErr] = useState(null);
+  const [savingRoam, setSavingRoam] = useState(false);
+  const load = useCallback(() => j("/api/v1/cellular/info").then(setCi).catch(e => setErr(String(e))), []);
   useEffect(() => {
-    const load = () => j("/api/v1/cellular/info").then(setCi).catch(e => setErr(String(e)));
     load();
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
-  }, []);
+  }, [load]);
+  const setRoam = async (allowed) => {
+    setSavingRoam(true);
+    try {
+      await j("/api/v1/cellular/data-roaming", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ allowed }),
+      });
+      await load();
+    } catch (e) { alert("Could not change roaming: " + e); }
+    finally { setSavingRoam(false); }
+  };
   if (err) return html`<div class="pane"><h1>Signal</h1><p class="err">${err}</p></div>`;
   if (!ci) return html`<div class="pane"><h1>Signal</h1><p>Loading...</p></div>`;
   return html`
@@ -320,7 +410,15 @@ function Signal() {
         <div class="k">Operator</div>   <div class="v">${ci.operatorName || "(not registered)"}</div>
         <div class="k">Network</div>    <div class="v">${NET_TYPE[ci.networkType] || `type ${ci.networkType}`}</div>
         <div class="k">Signal</div>     <div class="v">${ci.signalLevel} / 5 bars</div>
-        <div class="k">Roaming</div>    <div class="v">${ci.roamStatus ? "yes" : "no"}</div>
+        <div class="k">Currently roaming</div><div class="v">${ci.roamStatus ? "yes" : "no"}</div>
+        <div class="k">Data roaming allowed</div>
+        <div class="v">
+          <label class="toggle">
+            <input type="checkbox" checked=${ci.dataRoamingAllowed} disabled=${savingRoam}
+                   onChange=${e => setRoam(e.currentTarget.checked)} />
+            <span>${ci.dataRoamingAllowed ? "allowed" : "blocked"}${savingRoam ? " — saving..." : ""}</span>
+          </label>
+        </div>
         <div class="k">VoLTE</div>      <div class="v">${ci.volteStatus ? "yes" : "no"}</div>
       </div>
     </div>
@@ -584,13 +682,13 @@ function Display() {
         <tbody>
           ${(data.available || []).map(n => html`
             <tr>
-              <td><img src="/api/v1/display/pixelart/${encodeURIComponent(n)}" alt="${n}" style="width:64px;height:64px;image-rendering:pixelated;background:#eee" onError=${e => e.target.style.display='none'} /></td>
+              <td><img src="/api/v1/display/pixelart/${encodeURIComponent(n)}.png?token=${encodeURIComponent(getStoredToken())}" alt="${n}" style="width:64px;height:64px;image-rendering:pixelated;background:#eee" onError=${e => e.target.style.display='none'} /></td>
               <td><code>${n}</code></td>
               <td><input type="checkbox" checked=${enabledSet.has(n)} onChange=${() => toggleArt(n)} /></td>
             </tr>`)}
         </tbody>
       </table>
-      <p style="font-size:10px;color:var(--ink-mute)">Preview thumbs load the raw RGB565 bytes as octet-stream; browser can't render them inline as images until we add a server-side conversion. Toggle enable/disable works today.</p>
+      <p style="font-size:10px;color:var(--ink-mute)">Thumbs are transcoded server-side from the display's native 16-bit RGB565 to PNG so the browser can render them inline.</p>
     </div>
     <div class="pane">
       <button class="btn primary" onClick=${save}>Save display settings</button>
@@ -713,8 +811,14 @@ function Tokens() {
   return html`
     <div class="pane">
       <h1>API tokens</h1>
-      <p>Bearer tokens for scripted access to <code>/api/v1/*</code>. Auth is not
-         yet enforced on the orbix API; when it is, these tokens become the way in.</p>
+      <p>Bearer tokens for scripted access to <code>/api/v1/*</code>. Auth is
+         enforced once at least one token exists; delete <code>/data/hacks/etc/tokens.json</code>
+         on the device to drop back into bootstrap mode if you get locked out.</p>
+      <div class="field"><label>Active token (this browser)</label>
+        <input type="password" value=${getStoredToken()}
+               onInput=${e => setStoredToken(e.currentTarget.value.trim())}
+               placeholder="orbix_… (paste one from below to sign this browser in)"
+               style="font-family:monospace;" /></div>
       <h2>Existing</h2>
       ${rows.length === 0 ? html`<p class="status-off">No tokens yet.</p>` : html`
         <table class="table">
@@ -742,6 +846,9 @@ function Tokens() {
         <div class="err">Save this now; it will not be shown again.</div>
         <pre style="font: 11px var(--mono); background: #f4f6fb; padding: 10px; border: 1px solid var(--rule); user-select:all">${newTok.token}</pre>
         <p>Use: <code>Authorization: Bearer ${newTok.token}</code></p>
+        <button class="btn primary" onClick=${() => { setStoredToken(newTok.token); alert("Saved as the active token for this browser."); }}>
+          Use this token in this browser
+        </button>
       `}
     </div>`;
 }
@@ -975,6 +1082,26 @@ function Wireguard() {
 }
 
 /* ---------- Router ---------- */
+function AuthBanner({ onSaved }) {
+  const [v, setV] = useState("");
+  return html`
+    <div class="pane auth-banner">
+      <h2>API token required</h2>
+      <p>This orbix has at least one token configured. Paste one to continue.
+         If you've lost all tokens, SSH into the box and
+         <code>rm /data/hacks/etc/tokens.json</code> to drop back into bootstrap mode.</p>
+      <div class="row">
+        <input type="password" placeholder="orbix_…" value=${v}
+               onInput=${e => setV(e.currentTarget.value)}
+               style="flex:1; font-family:monospace;" />
+        <button class="btn-primary" disabled=${!v.trim()}
+                onClick=${() => { setStoredToken(v.trim()); onSaved(); }}>
+          Save and retry
+        </button>
+      </div>
+    </div>`;
+}
+
 function App() {
   const [page, setPage] = useState(() => (location.hash || "#home").slice(1) || "home");
   const [health, setHealth] = useState(null);
@@ -982,6 +1109,10 @@ function App() {
   const [stats, setStats] = useState(null);
   const [wifi, setWifi] = useState(null);
   const [err, setErr] = useState(null);
+  const [needsAuth, setNeedsAuth] = useState(authNeeded);
+
+  // Register the auth-needed callback once; j() flips authNeeded on any 401.
+  useEffect(() => { authNotify = () => setNeedsAuth(true); return () => { authNotify = () => {}; }; }, []);
 
   useEffect(() => {
     (async () => {
@@ -1042,6 +1173,7 @@ function App() {
     <div class="layout">
       <${Sidebar} active=${page} onNav=${onNav} />
       <main class="content">
+        ${needsAuth && html`<${AuthBanner} onSaved=${() => { authNeeded = false; setNeedsAuth(false); location.reload(); }} />`}
         ${err && html`<div class="pane"><p class="err">${err}</p></div>`}
         ${content}
       </main>

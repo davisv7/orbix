@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"bufio"
 	"encoding/json"
+	"encoding/xml"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,13 +17,38 @@ import (
 )
 
 // GET /api/v1/firewall  -- current firewall config.
-// Internals: /action/GetFirewallCfg (goahead-backed).
+// Native: reads /data/mobileap_firewall.xml directly. Falls back to
+// goahead if the XML is missing or unparseable.
 func firewallGet(w http.ResponseWriter, r *http.Request) {
+	if cfg, err := readFirewallXML("/data/mobileap_firewall.xml"); err == nil {
+		writeJSON(w, 200, map[string]any{
+			"source":              "native-xml",
+			"firewallEnabled":     cfg.FirewallEnabled,
+			"firewallPktsAllowed": cfg.FirewallPktsAllowed,
+			"upnpInboundPinhole":  cfg.UPNPInboundPinhole,
+		})
+		return
+	}
 	var resp any
 	if err := gaCall("/action/GetFirewallCfg", nil, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
 	}
 	writeJSON(w, 200, resp)
+}
+
+type firewallXML struct {
+	XMLName             xml.Name `xml:"system"`
+	FirewallEnabled     int      `xml:"MobileAPFirewallCfg>FirewallEnabled"`
+	FirewallPktsAllowed int      `xml:"MobileAPFirewallCfg>FirewallPktsAllowed"`
+	UPNPInboundPinhole  int      `xml:"MobileAPFirewallCfg>UPNPInboundPinhole"`
+}
+
+func readFirewallXML(path string) (*firewallXML, error) {
+	b, err := os.ReadFile(path)
+	if err != nil { return nil, err }
+	var fw firewallXML
+	if err := xml.Unmarshal(b, &fw); err != nil { return nil, err }
+	return &fw, nil
 }
 
 // GET /api/v1/firewall/portforward -- port forwarding rules.
@@ -124,10 +150,13 @@ func logsHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GET /api/v1/wifi/ssids POST body = wifi edit
-// Internals: /action/SetWirelessInfo (goahead-backed, needs encoded securitykey).
-// The frontend sends plaintext passwords; we encode them here via the goahead
-// client's existing password_encode machinery.
+// POST /api/v1/wifi/ssids/set -- edit any of the 4 SSIDs.
+// Body: {wifiList: [{slot, ssid, status, securitykey (plaintext), securitymode,
+//                    broadcast, mode, bandwidth, channel, maxuser, ...}, ...]}
+// We re-encode each plaintext securitykey via the goahead client's
+// password_encode (same crypto as the login), and build the full form-order
+// payload /action/SetWirelessInfo expects (field names in the stock UI's
+// serializeArray order plus the renamed duplicates it then adds).
 func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
 	var in struct {
@@ -136,17 +165,56 @@ func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, err.Error()); return
 	}
-	// The securitykey values must be password_encode'd before the call.
-	// Acquire session priKey/timeHex so we can replay the crypto.
 	g, err := getGoahead()
 	if err != nil { writeErr(w, 500, err.Error()); return }
-	_ = g // we rely on g's internal state for login; the encode uses local fns
-	// For now, pass through unchanged -- the UI is responsible for calling with
-	// pre-encoded keys OR this API will be extended once we expose the encode
-	// path from the goahead package. Marked TODO; works today for keeping-same-
-	// password edits where the UI sends back what GetWirelessInfo returned.
+	// Encode with the same priKey the server will use to decode on receipt.
+	if err := g.RefreshPriKey(); err != nil {
+		writeErr(w, 502, "refresh priKey: " + err.Error()); return
+	}
+
+	// Build the wire-format wifiList in the exact shape the stock UI sends.
+	payload := map[string]any{"wifiList": []map[string]any{}}
+	for _, e := range in.WifiList {
+		// Any of these can be absent -- default sensibly.
+		intOr := func(k string, d int) int {
+			if v, ok := e[k]; ok {
+				switch x := v.(type) {
+				case float64: return int(x)
+				case int:     return x
+				case string:  var n int; fmt.Sscanf(x, "%d", &n); return n
+				}
+			}
+			return d
+		}
+		strOr := func(k, d string) string {
+			if v, ok := e[k].(string); ok { return v }
+			return d
+		}
+		plaintextKey := strOr("securitykey", "")
+		encKey, err := g.EncodePassword(plaintextKey)
+		if err != nil { writeErr(w, 502, "encode key: " + err.Error()); return }
+		row := map[string]any{
+			"freqband":     intOr("freqband", 0),
+			"status":       fmt.Sprintf("%d", intOr("status", intOr("ssidstatus", 1))),
+			"ssid":         strOr("ssid", ""),
+			"securitymode": intOr("securitymode", 3),
+			"securitykey":  encKey,
+			"mode":         intOr("mode", 4),
+			"channel":      intOr("channel", 0),
+			"bandwidth":    intOr("bandwidth", 0),
+			"broadcast":    intOr("broadcast", 1),
+			"sleeptime":    intOr("sleeptime", 10),
+			"wmm":          fmt.Sprintf("%d", intOr("wmm", intOr("wmmenable", 0))),
+			"userprivacy":  fmt.Sprintf("%d", intOr("userprivacy", intOr("apisolate", 0))),
+			"maxuser":      intOr("maxuser", 10),
+			"band":         intOr("band", intOr("freqband", 0)),
+			"wmmenable":    intOr("wmm", intOr("wmmenable", 0)),
+			"apisolate":    intOr("userprivacy", intOr("apisolate", 0)),
+		}
+		payload["wifiList"] = append(payload["wifiList"].([]map[string]any), row)
+	}
 	var resp any
-	if err := gaCall("/action/SetWirelessInfo", in, &resp); err != nil {
+	if err := gaCall("/action/SetWirelessInfo", payload, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
 	}
 	writeJSON(w, 200, resp)
@@ -156,6 +224,36 @@ func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 var _ = sort.Strings
 var _ = strings.Contains
 
+// GET /api/v1/wifi/ssids/full -- GetWirelessInfo + decode securitykey plaintext
+// so the edit UI can show + modify current passwords inline.
+// Must refresh priKey first: the server rotates it per GetLoginInfo and
+// encodes outgoing securitykey values with its latest issued priKey.
+func wifiSSIDsFull(w http.ResponseWriter, r *http.Request) {
+	g, err := getGoahead()
+	if err != nil { writeErr(w, 500, err.Error()); return }
+	if err := g.RefreshPriKey(); err != nil {
+		writeErr(w, 502, "refresh priKey: " + err.Error()); return
+	}
+	var resp struct {
+		Retcode  int                      `json:"retcode"`
+		WifiList []map[string]any         `json:"wifiList"`
+	}
+	if err := g.Call("/action/GetWirelessInfo", nil, &resp); err != nil {
+		writeErr(w, 502, err.Error()); return
+	}
+	for i := range resp.WifiList {
+		enc, ok := resp.WifiList[i]["securitykey"].(string)
+		if !ok || enc == "" { continue }
+		if p, derr := g.DecodePassword(enc); derr == nil {
+			resp.WifiList[i]["securitykey"] = p
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"retcode":  resp.Retcode,
+		"wifiList": resp.WifiList,
+	})
+}
+
 func init() {
 	Register("/api/v1/firewall",              firewallGet)
 	Register("/api/v1/firewall/portforward",  portForwardGet)
@@ -164,4 +262,5 @@ func init() {
 	Register("/api/v1/wifi/station/info",     wifiStationInfo)
 	Register("/api/v1/system/logs",           logsHandler)
 	Register("/api/v1/wifi/ssids/set",        wifiSetSSIDs)
+	Register("/api/v1/wifi/ssids/full",       wifiSSIDsFull)
 }

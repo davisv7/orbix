@@ -57,6 +57,49 @@ func (c *Client) Call(path string, body any, out any) error {
 	return c.call(path, body, out, true)
 }
 
+// EncodePassword replays the Verizon web admin's password_encode function on
+// an arbitrary plaintext using the current session's priKey/timestamp.
+// Required for SetWirelessInfo, which expects WiFi securitykey values in
+// the same obfuscated form the login password uses.
+func (c *Client) EncodePassword(plaintext string) (string, error) {
+	c.mu.Lock(); defer c.mu.Unlock()
+	if c.priKey == "" {
+		if err := c.loginLocked(); err != nil { return "", err }
+	}
+	return passwordEncode(plaintext, c.priKey, c.timeHex, c.tStart), nil
+}
+
+// RefreshPriKey re-calls /goform/GetLoginInfo on the existing session so
+// c.priKey matches whatever the server will use to encode subsequent
+// responses. The server rotates priKey per GetLoginInfo call and encodes
+// outgoing securitykey values with its latest issued priKey.
+func (c *Client) RefreshPriKey() error {
+	c.mu.Lock(); defer c.mu.Unlock()
+	if c.priKey == "" {
+		if err := c.loginLocked(); err != nil { return err }
+	}
+	var info loginInfo
+	if err := c.rawPostJSON("/goform/GetLoginInfo", nil, &info); err != nil {
+		return err
+	}
+	parts := strings.SplitN(info.PriKey, "x", 2)
+	if len(parts) != 2 { return fmt.Errorf("bad priKey %q", info.PriKey) }
+	c.priKey, c.timeHex = parts[0], parts[1]
+	c.tStart = time.Now().Unix()
+	return nil
+}
+
+// DecodePassword inverse of EncodePassword using the current session's
+// priKey. The server returns securitykey values encoded with the priKey
+// it issued for this session; we can round-trip them to plaintext.
+func (c *Client) DecodePassword(encoded string) (string, error) {
+	c.mu.Lock(); defer c.mu.Unlock()
+	if c.priKey == "" {
+		if err := c.loginLocked(); err != nil { return "", err }
+	}
+	return passwordDecode(encoded, c.priKey)
+}
+
 func (c *Client) call(path string, body any, out any, retry bool) error {
 	c.mu.Lock()
 	if c.priKey == "" {
@@ -199,6 +242,47 @@ func passwordEncode(password, secret, tsHex string, tStart int64) string {
 		b[n], b[j] = b[j], b[n]
 	}
 	return string(b)
+}
+
+// passwordDecode: inverse of passwordEncode. The secret is the session priKey.
+// The server-side encoder may or may not emit base64 padding, so we strip any
+// trailing '=' and use RawStdEncoding.
+func passwordDecode(s, secret string) (string, error) {
+	b := []byte(s)
+	k, err := strconv.ParseUint(secret, 16, 64)
+	if err != nil { return "", err }
+	// undo second scramble on base64 string
+	for i := 3; i >= 0; i-- {
+		n := int((k>>(i*8))&0xff) % len(b)
+		j := i % len(b)
+		b[n], b[j] = b[j], b[n]
+	}
+	trimmed := strings.TrimRight(string(b), "=")
+	dec, err := base64.RawStdEncoding.DecodeString(trimmed)
+	if err != nil { return "", err }
+	parts := strings.SplitN(string(dec), ":", 2)
+	if len(parts) != 2 { return "", fmt.Errorf("bad decoded form") }
+	prefix, splic := parts[0], []byte(parts[1])
+	// rnd_hex is the leading hex run up to 'x'
+	rndHex := prefix
+	if i := strings.IndexByte(prefix, 'x'); i >= 0 { rndHex = prefix[:i] }
+	for i := 3; i >= 0; i-- {
+		n := int((k>>(i*8))&0xff) % len(splic)
+		j := i % len(splic)
+		splic[n], splic[j] = splic[j], splic[n]
+	}
+	// Match stock decoder: parse rndHex as a 32-bit int, then count the
+	// number of non-zero bytes from the MSB. That count is num14.
+	r64, err := strconv.ParseUint(rndHex, 16, 64)
+	if err != nil { return "", err }
+	count := 0
+	for c := 4; c > 0; c-- {
+		if (r64 >> uint((c-1)*8)) & 0xff != 0 {
+			count = c; break
+		}
+	}
+	if count > len(splic) { count = len(splic) }
+	return string(splic[count:]), nil
 }
 
 // Ensure math/rand seeds non-deterministically.

@@ -431,7 +431,7 @@ func main() {
 		addrShown = "0.0.0.0" + addrShown
 	}
 	fmt.Fprintf(os.Stderr, "orbix-api %s listening on %s, web root %s\n", version, addrShown, *root)
-	if err := http.ListenAndServe(*addr, logReq(mux)); err != nil {
+	if err := http.ListenAndServe(*addr, logReq(requireAuth(mux))); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"time"
 	"github.com/davisv7/orbix/backend/goahead"
 )
 
@@ -39,18 +41,20 @@ func gaCall(path string, req, resp any) error {
 // --- cellular info: SIM, dial, signal, operator, battery ---
 
 type cellularInfo struct {
-	SimStatus     int    `json:"simStatus"`
-	PinStatus     int    `json:"pinStatus"`
-	PinTimes      int    `json:"pinTimes"`
-	PukTimes      int    `json:"pukTimes"`
-	DialStatus    int    `json:"dialStatus"`
-	InternetMode  int    `json:"internetMode"`
-	OperatorName  string `json:"operatorName"`
-	NetworkType   int    `json:"networkType"`
-	SignalLevel   int    `json:"signalLevel"`
-	RoamStatus    int    `json:"roamStatus"`
-	VolteStatus   int    `json:"volteStatus"`
-	NetworkDetail int    `json:"networkDetailType"`
+	SimStatus          int    `json:"simStatus"`
+	PinStatus          int    `json:"pinStatus"`
+	PinTimes           int    `json:"pinTimes"`
+	PukTimes           int    `json:"pukTimes"`
+	DialStatus         int    `json:"dialStatus"`
+	InternetMode       int    `json:"internetMode"`
+	OperatorName       string `json:"operatorName"`
+	NetworkType        int    `json:"networkType"`
+	SignalLevel        int    `json:"signalLevel"`
+	RoamStatus         int    `json:"roamStatus"`
+	VolteStatus        int    `json:"volteStatus"`
+	NetworkDetail      int    `json:"networkDetailType"`
+	DataEnabled        bool   `json:"dataEnabled"`
+	DataRoamingAllowed bool   `json:"dataRoamingAllowed"`
 }
 
 func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +101,34 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 		ci.VolteStatus = wn.VolteStatus
 		ci.NetworkDetail = wn.NetworkDetailType
 	}
+	// Data roaming allowed-state (distinct from "currently roaming")
+	var mc struct {
+		Retcode        int `json:"retcode"`
+		DataStatus     int `json:"datastatus"`
+		RoamingStatus  int `json:"roamingstatus"`
+	}
+	if err := gaCall("/action/GetMobileConnectionInfo", nil, &mc); err == nil {
+		ci.DataEnabled = mc.DataStatus == 1
+		ci.DataRoamingAllowed = mc.RoamingStatus == 1
+	}
 	writeJSON(w, 200, ci)
+}
+
+// POST /api/v1/cellular/data-roaming  body: {allowed: true|false}
+// Internals: /action/SetMobileDataRoamingStatus (goahead-backed).
+func dataRoamingSet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
+	var in struct{ Allowed bool `json:"allowed"` }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, 400, err.Error()); return
+	}
+	status := 0
+	if in.Allowed { status = 1 }
+	var resp map[string]any
+	if err := gaCall("/action/SetMobileDataRoamingStatus", map[string]any{"status": status}, &resp); err != nil {
+		writeErr(w, 502, err.Error()); return
+	}
+	writeJSON(w, 200, map[string]any{"allowed": in.Allowed, "stockResp": resp})
 }
 
 // --- SMS inbox ---
@@ -155,17 +186,20 @@ func ussdDialHandler(w http.ResponseWriter, r *http.Request) {
 
 func systemRebootHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
-	var resp map[string]any
-	if err := gaCall("/action/reboot", nil, &resp); err != nil {
-		writeErr(w, 500, err.Error()); return
-	}
-	writeJSON(w, 202, map[string]string{"status": "rebooting"})
+	// Native: fire /sbin/reboot in the background so we can return 202
+	// before the kernel actually tears down the webserver.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = exec.Command("/sbin/reboot").Run()
+	}()
+	writeJSON(w, 202, map[string]string{"status": "rebooting", "via": "native"})
 }
 
 func init() {
-	Register("/api/v1/cellular/info",     cellularInfoHandler)
-	Register("/api/v1/sms/inbox",         smsInboxHandler)
-	Register("/api/v1/sms/send",          smsSendHandler)
-	Register("/api/v1/ussd/dial",         ussdDialHandler)
-	Register("/api/v1/system/reboot",     systemRebootHandler)
+	Register("/api/v1/cellular/info",         cellularInfoHandler)
+	Register("/api/v1/cellular/data-roaming", dataRoamingSet)
+	Register("/api/v1/sms/inbox",             smsInboxHandler)
+	Register("/api/v1/sms/send",              smsSendHandler)
+	Register("/api/v1/ussd/dial",             ussdDialHandler)
+	Register("/api/v1/system/reboot",         systemRebootHandler)
 }

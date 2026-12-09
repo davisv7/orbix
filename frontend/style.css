@@ -171,3 +171,12 @@ h3 { font-size: 11px; color: var(--ink-mute); text-transform: uppercase; letter-
 .led-on  { background: #2b7a2b; box-shadow: 0 0 2px #4caf50; }
 .led-off { background: #6a6a6a; }
 .led-err { background: var(--danger); }
+
+/* inline checkbox toggles (used in kv value cells) */
+.toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-family: var(--mono); font-size: 11px; }
+.toggle input { margin: 0; }
+.toggle input:disabled + span { color: var(--ink-mute); }
+
+/* auth banner */
+.auth-banner { border: 2px solid var(--danger); }
+.auth-banner .row { display: flex; gap: 8px; margin-top: 8px; }
