@@ -407,6 +407,7 @@ func main() {
 	})
 
 	fs := http.FileServer(http.Dir(*root))
+	applyRegistrations(mux)
 	mux.Handle("/", fs)
 
 	addrShown := *addr

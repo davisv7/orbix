@@ -34,7 +34,7 @@ $(BUILD)/spiral: screens/spiral.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
 # --- Go admin API server ---
-$(BUILD)/orbix-api: backend/main.go backend/go.mod | $(BUILD)
+$(BUILD)/orbix-api: $(wildcard backend/*.go backend/*/*.go) backend/go.mod | $(BUILD)
 	cd backend && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 $(GO) build -ldflags="-s -w" -o ../$(BUILD)/orbix-api .
 
 # --- pixel art demo set ---
@@ -42,25 +42,25 @@ pixelart:
 	pixelart/gen-demo.py pixelart/assets
 
 # --- deploy to live device over SSH ---
-# Pushes binaries + the frontend tree under /data/hacks/.
+# Stops orbix-api + orbic-idled via pidfiles (not dropbear! our SSH session
+# would die), overwrites binaries, pushes frontend, restarts via hacks.sh.
 deploy: $(ALL)
 	$(SSH) 'mkdir -p /data/hacks/bin /data/hacks/web /data/hacks/web/vendor'
-	# kill processes holding binaries open (EXCEPT dropbear -- we need SSH!)
-	$(SSH) 'killall orbix-api orbic-idled orbic-screens 2>/dev/null; rm -f /data/hacks/var/orbix-api.pid /data/hacks/var/idled.pid; sleep 1'
-	# binaries
-	for b in $(notdir $(ALL)); do \
+	$(SSH) 'for s in orbix-api orbic-idled; do \
+	    [ -f /data/hacks/var/$$s.pid ] && kill $$(cat /data/hacks/var/$$s.pid) 2>/dev/null; \
+	    rm -f /data/hacks/var/$$s.pid; \
+	  done; sleep 1'
+	for b in orbic-screens orbic-idled fbtest spiral orbix-api; do \
 	  $(SSH) "cat > /data/hacks/bin/$$b && chmod +x /data/hacks/bin/$$b" < $(BUILD)/$$b; \
 	done
-	# frontend
 	$(SSH) 'cat > /data/hacks/web/index.html'  < frontend/index.html
 	$(SSH) 'cat > /data/hacks/web/style.css'   < frontend/style.css
 	$(SSH) 'cat > /data/hacks/web/app.mjs'     < frontend/app.mjs
 	for f in frontend/vendor/*.mjs; do \
 	  $(SSH) "cat > /data/hacks/web/vendor/$$(basename $$f)" < $$f; \
 	done
-	# init script
 	$(SSH) 'cat > /data/hacks/init/hacks.sh && chmod +x /data/hacks/init/hacks.sh' < init/hacks.sh
-	$(SSH) '/data/hacks/init/hacks.sh restart; sleep 1; /data/hacks/init/hacks.sh status'
+	$(SSH) '/data/hacks/init/hacks.sh start; sleep 1; /data/hacks/init/hacks.sh status'
 
 clean:
 	rm -rf $(BUILD)

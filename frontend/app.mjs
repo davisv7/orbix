@@ -29,6 +29,7 @@ function fmtUptime(sec) {
 const NAV = [
   { group: "Status",  items: [
     { id: "home",     label: "Home" },
+    { id: "signal",   label: "Signal / Cellular" },
   ]},
   { group: "Wi-Fi",   items: [
     { id: "wifi",     label: "Wireless" },
@@ -41,10 +42,12 @@ const NAV = [
   ]},
   { group: "System",  items: [
     { id: "sms",      label: "SMS" },
+    { id: "ussd",     label: "USSD dialer" },
     { id: "logs",     label: "Logs" },
     { id: "backup",   label: "Backup/restore" },
     { id: "at",       label: "AT console" },
     { id: "upgrade",  label: "Firmware" },
+    { id: "admin",    label: "System admin" },
   ]},
 ];
 
@@ -285,6 +288,152 @@ function Placeholder({ id }) {
     </div>`;
 }
 
+/* ---------- Signal / Cellular ---------- */
+const NET_TYPE  = {0:"unknown", 1:"GSM", 2:"GPRS", 3:"EDGE", 4:"UMTS", 5:"HSDPA", 6:"HSUPA", 7:"HSPA", 8:"LTE", 9:"LTE-A", 10:"5G-NSA", 11:"5G-SA"};
+const PIN_STATE = {0:"disabled", 1:"required", 2:"verified", 3:"not-set", 4:"blocked", 5:"perm-blocked"};
+const DIAL_STATE = {100001:"idle", 100002:"connected", 100003:"disconnecting", 100004:"disconnected", 100005:"dialing"};
+
+function Signal() {
+  const [ci, setCi] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    const load = () => j("/api/v1/cellular/info").then(setCi).catch(e => setErr(String(e)));
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
+  if (err) return html`<div class="pane"><h1>Signal</h1><p class="err">${err}</p></div>`;
+  if (!ci) return html`<div class="pane"><h1>Signal</h1><p>Loading...</p></div>`;
+  return html`
+    <div class="pane">
+      <h1>Signal / Cellular</h1>
+      <div class="kv">
+        <div class="k">Operator</div>   <div class="v">${ci.operatorName || "(not registered)"}</div>
+        <div class="k">Network</div>    <div class="v">${NET_TYPE[ci.networkType] || `type ${ci.networkType}`}</div>
+        <div class="k">Signal</div>     <div class="v">${ci.signalLevel} / 5 bars</div>
+        <div class="k">Roaming</div>    <div class="v">${ci.roamStatus ? "yes" : "no"}</div>
+        <div class="k">VoLTE</div>      <div class="v">${ci.volteStatus ? "yes" : "no"}</div>
+      </div>
+    </div>
+    <div class="pane">
+      <h2>SIM</h2>
+      <div class="kv">
+        <div class="k">Status</div>     <div class="v">${ci.simStatus === 1 ? "present" : `code ${ci.simStatus}`}</div>
+        <div class="k">PIN</div>        <div class="v">${PIN_STATE[ci.pinStatus] || ci.pinStatus}</div>
+        <div class="k">PIN tries</div>  <div class="v">${ci.pinTimes}</div>
+        <div class="k">PUK tries</div>  <div class="v">${ci.pukTimes}</div>
+      </div>
+    </div>
+    <div class="pane">
+      <h2>WAN</h2>
+      <div class="kv">
+        <div class="k">Dial state</div>  <div class="v">${DIAL_STATE[ci.dialStatus] || ci.dialStatus}</div>
+        <div class="k">Internet mode</div><div class="v">${ci.internetMode === 4 ? "mobile LTE" : `code ${ci.internetMode}`}</div>
+      </div>
+    </div>`;
+}
+
+/* ---------- SMS ---------- */
+function SMS() {
+  const [box, setBox] = useState(null);
+  const [to, setTo] = useState("");
+  const [text, setText] = useState("");
+  const [sendResult, setSendResult] = useState(null);
+  useEffect(() => { j("/api/v1/sms/inbox").then(setBox).catch(() => {}); }, []);
+
+  const send = async (e) => {
+    e.preventDefault();
+    setSendResult("sending...");
+    try {
+      const r = await j("/api/v1/sms/send", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ to, text }) });
+      setSendResult(r.retcode === 0 ? "sent OK" : `response: ${JSON.stringify(r)}`);
+      j("/api/v1/sms/inbox").then(setBox).catch(() => {});
+    } catch (e) { setSendResult("error: " + e); }
+  };
+
+  return html`
+    <div class="pane">
+      <h1>SMS</h1>
+      <div class="kv">
+        <div class="k">Inbox total</div>    <div class="v">${box?.inBoxTotalCount ?? "-"}</div>
+        <div class="k">Inbox unread</div>   <div class="v">${box?.inBoxUnreadCount ?? "-"}</div>
+        <div class="k">Outbox</div>         <div class="v">${box?.outBoxTotalCount ?? "-"}</div>
+        <div class="k">Drafts</div>         <div class="v">${box?.draftBoxTotalCount ?? "-"}</div>
+        <div class="k">Local used / max</div> <div class="v">${box?.localUsed ?? "-"} / ${box?.localMax ?? "-"}</div>
+        <div class="k">SIM used / max</div>   <div class="v">${box?.simUsed ?? "-"} / ${box?.simMax ?? "-"}</div>
+      </div>
+    </div>
+    <div class="pane">
+      <h2>Send message</h2>
+      <form onSubmit=${send}>
+        <div class="field"><label>Recipient phone number</label>
+          <input type="text" value=${to} onInput=${e => setTo(e.target.value)} placeholder="+15551234567" /></div>
+        <div class="field"><label>Message text</label>
+          <textarea rows="4" value=${text} onInput=${e => setText(e.target.value)} placeholder="up to 160 chars per SMS part"></textarea></div>
+        <button class="btn primary" type="submit">Send</button>
+        ${sendResult && html`<div style="margin-top:8px"><code>${sendResult}</code></div>`}
+      </form>
+    </div>`;
+}
+
+/* ---------- USSD ---------- */
+function USSD() {
+  const [code, setCode] = useState("");
+  const [response, setResponse] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const dial = async (e) => {
+    e.preventDefault();
+    setBusy(true); setResponse(null);
+    try {
+      const r = await j("/api/v1/ussd/dial", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ code }) });
+      setResponse(r);
+    } catch (e) { setResponse({ error: String(e) }); }
+    setBusy(false);
+  };
+  return html`
+    <div class="pane">
+      <h1>USSD dialer</h1>
+      <p>Send carrier codes like <code>*611*2#</code> to check balance, or <code>*#06#</code> for IMEI.
+         The firmware has this plumbed but the stock UI doesn't expose it.</p>
+      <form onSubmit=${dial}>
+        <div class="field"><label>USSD code</label>
+          <input type="text" value=${code} onInput=${e => setCode(e.target.value)} placeholder="*611*2#" /></div>
+        <button class="btn primary" type="submit" disabled=${busy}>${busy ? "Dialing..." : "Dial"}</button>
+      </form>
+      ${response && html`
+        <h2>Response</h2>
+        <pre style="font: 10px var(--mono); margin: 0; background: #f4f6fb; padding: 8px; border: 1px solid var(--rule);">${JSON.stringify(response, null, 2)}</pre>
+      `}
+    </div>`;
+}
+
+/* ---------- System admin (reboot) ---------- */
+function Admin() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const reboot = async () => {
+    if (!confirm("Reboot the hotspot? Your Wi-Fi will drop for ~60 seconds.")) return;
+    setBusy(true);
+    try {
+      const r = await j("/api/v1/system/reboot", { method: "POST" });
+      setResult("Reboot initiated. The device will come back in ~60s. Reconnect to Wi-Fi then.");
+    } catch (e) { setResult("Error: " + e); }
+    setBusy(false);
+  };
+  return html`
+    <div class="pane">
+      <h1>System admin</h1>
+      <h2>Reboot</h2>
+      <p>Soft reboot the device. Wi-Fi + LTE drop, come back up after ~60s.</p>
+      <button class="btn" onClick=${reboot} disabled=${busy}>${busy ? "Rebooting..." : "Reboot now"}</button>
+      ${result && html`<div style="margin-top:8px"><code>${result}</code></div>`}
+    </div>
+    <div class="pane">
+      <h2>Advanced</h2>
+      <p>Factory reset, firmware upload, config change audit log coming soon.</p>
+    </div>`;
+}
+
 /* ---------- Router ---------- */
 function App() {
   const [page, setPage] = useState(() => (location.hash || "#home").slice(1) || "home");
@@ -328,6 +477,10 @@ function App() {
     case "wifi":    content = html`<${Wifi}    wifi=${wifi} />`; break;
     case "adblock": content = html`<${Adblock} />`; break;
     case "backup":  content = html`<${Backup} />`; break;
+    case "signal":  content = html`<${Signal} />`; break;
+    case "sms":     content = html`<${SMS} />`; break;
+    case "ussd":    content = html`<${USSD} />`; break;
+    case "admin":   content = html`<${Admin} />`; break;
     default:        content = html`<${Placeholder} id=${page} />`;
   }
 
