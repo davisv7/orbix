@@ -34,7 +34,7 @@ stop_idled() {
   rm -f "$HACKS/var/idled.pid"
 }
 
-# orbix-api: new admin backend
+# orbix-api
 start_orbix_api() {
   [ -f "$HACKS/var/orbix-api.pid" ] && kill -0 "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null && return 0
   "$HACKS/bin/orbix-api" -addr :8080 -root "$HACKS/web" \
@@ -45,6 +45,86 @@ start_orbix_api() {
 stop_orbix_api() {
   [ -f "$HACKS/var/orbix-api.pid" ] && kill "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null
   rm -f "$HACKS/var/orbix-api.pid"
+}
+
+# WireGuard: in-kernel module (wireguard.ko + udp_tunnel.ko + ip6_udp_tunnel.ko)
+# plus wg + ip static binaries. wg0.conf is read with wg-quick-style parsing.
+start_wireguard() {
+  # load modules if not already loaded (safe to re-run)
+  lsmod | grep -q "^udp_tunnel " || insmod "$HACKS/kmod/udp_tunnel.ko" 2>>"$LOG"
+  lsmod | grep -q "^ip6_udp_tunnel " || insmod "$HACKS/kmod/ip6_udp_tunnel.ko" 2>>"$LOG"
+  lsmod | grep -q "^wireguard " || insmod "$HACKS/kmod/wireguard.ko" 2>>"$LOG"
+  log "wireguard modules loaded"
+
+  CONF="$HACKS/etc/wg/wg0.conf"
+  [ -f "$CONF" ] || { log "no wg0.conf, skipping iface setup"; return 0; }
+
+  # bring up wg0 if missing
+  if ! "$HACKS/bin/ip" link show wg0 >/dev/null 2>&1; then
+    "$HACKS/bin/ip" link add dev wg0 type wireguard 2>>"$LOG"
+    log "wg0 interface created"
+  fi
+
+  # parse the [Interface] section for PrivateKey / ListenPort / Address
+  PRIVKEY=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ {gsub(/ /,"",$2); print $2}' "$CONF" | head -1)
+  LISTEN=$(awk -F= '/^[[:space:]]*ListenPort[[:space:]]*=/ {gsub(/ /,"",$2); print $2}' "$CONF" | head -1)
+  ADDR=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/ {gsub(/ /,"",$2); print $2}' "$CONF" | head -1)
+
+  if [ -n "$PRIVKEY" ]; then
+    # write ephemeral key file (wg set expects a file path)
+    PKFILE="$HACKS/var/wg-priv.$$"
+    printf '%s' "$PRIVKEY" > "$PKFILE"
+    chmod 600 "$PKFILE"
+    "$HACKS/bin/wg" set wg0 private-key "$PKFILE" 2>>"$LOG"
+    rm -f "$PKFILE"
+  fi
+  [ -n "$LISTEN" ] && "$HACKS/bin/wg" set wg0 listen-port "$LISTEN" 2>>"$LOG"
+  if [ -n "$ADDR" ]; then
+    "$HACKS/bin/ip" addr add "$ADDR" dev wg0 2>/dev/null
+  fi
+  "$HACKS/bin/ip" link set wg0 up 2>>"$LOG"
+
+  # peers: each [Peer] block has PublicKey, (opt) PresharedKey, (opt) Endpoint,
+  # AllowedIPs, (opt) PersistentKeepalive. Parse with awk.
+  awk '
+    BEGIN {in_peer = 0; pk=""; psk=""; ep=""; aip=""; keep=""}
+    /^\s*\[Peer\]\s*$/ {
+      if (in_peer && pk) print pk"|"psk"|"ep"|"aip"|"keep
+      in_peer=1; pk=""; psk=""; ep=""; aip=""; keep="";
+      next
+    }
+    /^\s*\[/ {
+      if (in_peer && pk) print pk"|"psk"|"ep"|"aip"|"keep
+      in_peer=0; pk=""; psk=""; ep=""; aip=""; keep=""
+    }
+    in_peer==1 {
+      line=$0
+      sub(/^[[:space:]]*/,"",line); sub(/[[:space:]]*$/,"",line)
+      split(line, a, "=")
+      key=a[1]; val=a[2]
+      gsub(/[[:space:]]/, "", key); gsub(/^[[:space:]]+/, "", val); gsub(/[[:space:]]+$/, "", val)
+      if (key=="PublicKey") pk=val
+      else if (key=="PresharedKey") psk=val
+      else if (key=="Endpoint") ep=val
+      else if (key=="AllowedIPs") aip=val
+      else if (key=="PersistentKeepalive") keep=val
+    }
+    END {
+      if (in_peer && pk) print pk"|"psk"|"ep"|"aip"|"keep
+    }
+  ' "$CONF" | while IFS='|' read -r PEER_PK PEER_PSK PEER_EP PEER_AIP PEER_KEEP; do
+    args="peer $PEER_PK"
+    [ -n "$PEER_EP"   ] && args="$args endpoint $PEER_EP"
+    [ -n "$PEER_AIP"  ] && args="$args allowed-ips $PEER_AIP"
+    [ -n "$PEER_KEEP" ] && args="$args persistent-keepalive $PEER_KEEP"
+    "$HACKS/bin/wg" set wg0 $args 2>>"$LOG"
+    log "wg0 peer added: $PEER_PK"
+  done
+}
+stop_wireguard() {
+  "$HACKS/bin/ip" link del wg0 2>/dev/null
+  # don't unload modules; cheap to leave loaded
+  log "wg0 deleted"
 }
 
 # DNS adblock
@@ -79,8 +159,9 @@ case "$1" in
     start_orbix_api
     ensure_adblock_hosts; ensure_dnsmasq_hook
     start_idled
+    start_wireguard
     ;;
-  stop)    stop_idled; stop_orbix_api; stop_dropbear ;;
+  stop)    stop_idled; stop_orbix_api; stop_dropbear; stop_wireguard ;;
   restart) $0 stop; sleep 1; $0 start ;;
   status)
     for svc in dropbear idled orbix-api; do
@@ -96,7 +177,15 @@ case "$1" in
       echo "adblock: hooked, ${lines:-0} active entries"
     else
       echo "adblock: not hooked"
-    fi ;;
+    fi
+    if lsmod 2>/dev/null | grep -q "^wireguard "; then
+      peers=$("$HACKS/bin/wg" show wg0 peers 2>/dev/null | wc -l)
+      echo "wireguard: loaded, $peers peer(s), interface $("$HACKS/bin/ip" -br addr show wg0 2>/dev/null | awk '{print $1" "$3}')"
+    else
+      echo "wireguard: not loaded"
+    fi
+    ;;
   adblock-reload) adblock_reload ;;
-  *) echo "usage: $0 {start|stop|restart|status|adblock-reload}" >&2; exit 1 ;;
+  wg-reload)      stop_wireguard; sleep 1; start_wireguard ;;
+  *) echo "usage: $0 {start|stop|restart|status|adblock-reload|wg-reload}" >&2; exit 1 ;;
 esac

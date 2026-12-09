@@ -35,3 +35,19 @@ backups/
 # device logs may leak IMEI, GPS, etc.
 *-device-log.txt
 /logs/
+
+# kernel-work: 638 MB (vanilla 3.18.48) + 904 MB (CAF msm-3.18 clone)
+# Reproduced by scripts/build-kernel-modules.sh. Only commit the config.
+kernel-work/linux-3.18.48/
+kernel-work/caf/
+kernel-work/wg/
+kernel-work/*.img
+kernel-work/*.pp.c
+kernel-work/vmlinux-decompressed
+
+# Local wg test scratch
+/tmp/kmod-test
+kernel-work/*.tar.xz
+kernel-work/caf-tags.txt
+kernel-work/device-modules.txt
+kernel-work/kernel-version.txt
