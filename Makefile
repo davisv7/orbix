@@ -45,6 +45,8 @@ pixelart:
 # Pushes binaries + the frontend tree under /data/hacks/.
 deploy: $(ALL)
 	$(SSH) 'mkdir -p /data/hacks/bin /data/hacks/web /data/hacks/web/vendor'
+	# kill processes holding binaries open (EXCEPT dropbear -- we need SSH!)
+	$(SSH) 'killall orbix-api orbic-idled orbic-screens 2>/dev/null; rm -f /data/hacks/var/orbix-api.pid /data/hacks/var/idled.pid; sleep 1'
 	# binaries
 	for b in $(notdir $(ALL)); do \
 	  $(SSH) "cat > /data/hacks/bin/$$b && chmod +x /data/hacks/bin/$$b" < $(BUILD)/$$b; \
