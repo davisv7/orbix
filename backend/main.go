@@ -305,30 +305,49 @@ func adblockPut(w http.ResponseWriter, r *http.Request) {
 
 /* ---------- config backup / restore ---------- */
 
-type backupV1 struct {
-	Format      string            `json:"format"`
-	Version     string            `json:"version"`
-	CreatedAt   string            `json:"createdAt"`
-	Device      map[string]any    `json:"device"`
-	Adblock     map[string]any    `json:"adblock,omitempty"`
+type backupV2 struct {
+	Format    string            `json:"format"`
+	Version   string            `json:"version"`
+	CreatedAt string            `json:"createdAt"`
+	Device    map[string]any    `json:"device"`
+	// Each section is a map[string]any of the file's parsed JSON (or a raw
+	// text blob for the adblock hosts file). Omitted if absent on the
+	// source device. Restore tolerates older v1 payloads that only had
+	// adblock.
+	Adblock  map[string]any         `json:"adblock,omitempty"`
+	Display  json.RawMessage        `json:"display,omitempty"`
+	Clients  json.RawMessage        `json:"clients,omitempty"`
+	Schedule json.RawMessage        `json:"schedule,omitempty"`
+	Tokens   json.RawMessage        `json:"tokens,omitempty"`
+}
+
+// readFileOrNil returns the file contents as a json.RawMessage if present
+// and non-empty. It does NOT validate JSON; the restore side is responsible
+// for parse-or-error.
+func readRawJSON(path string) json.RawMessage {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 { return nil }
+	return json.RawMessage(b)
 }
 
 func configBackup(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 	kv, _ := readFile("/proc/version")
 	adbText, _ := readFile(adblockFile)
-	bk := backupV1{
+	bk := backupV2{
 		Format:    "orbix.backup",
-		Version:   "1",
+		Version:   "2",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Device: map[string]any{
 			"hostname": host,
 			"kernel":   firstLine(kv),
 			"firmware": "ORB400L_V1.2.0_BVZRT (orbix-" + version + ")",
 		},
-		Adblock: map[string]any{
-			"hosts": adbText,
-		},
+		Adblock:  map[string]any{"hosts": adbText},
+		Display:  readRawJSON(displayCfgPath),
+		Clients:  readRawJSON(clientsFile),
+		Schedule: readRawJSON(scheduleFile),
+		Tokens:   readRawJSON(tokensFile),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", "attachment; filename=orbix-backup.json")
@@ -337,40 +356,37 @@ func configBackup(w http.ResponseWriter, r *http.Request) {
 
 func configRestore(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	var bk backupV1
-	if err := json.Unmarshal(body, &bk); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if bk.Format != "orbix.backup" {
-		writeErr(w, 400, "not an orbix.backup file (format=" + bk.Format + ")")
-		return
-	}
-	if bk.Version != "1" {
-		writeErr(w, 400, "unsupported backup version: " + bk.Version)
-		return
+	if err != nil { writeErr(w, 400, err.Error()); return }
+	var bk backupV2
+	if err := json.Unmarshal(body, &bk); err != nil { writeErr(w, 400, err.Error()); return }
+	if bk.Format != "orbix.backup" { writeErr(w, 400, "not an orbix.backup file"); return }
+	if bk.Version != "1" && bk.Version != "2" {
+		writeErr(w, 400, "unsupported backup version: " + bk.Version); return
 	}
 	applied := []string{}
-	// adblock
+	writeAtomic := func(path string, data []byte, mode os.FileMode) error {
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, data, mode); err != nil { return err }
+		return os.Rename(tmp, path)
+	}
+	// adblock (hosts text -> SIGHUP dnsmasq)
 	if bk.Adblock != nil {
 		if hosts, ok := bk.Adblock["hosts"].(string); ok {
-			tmp := adblockFile + ".tmp"
-			if err := os.WriteFile(tmp, []byte(hosts), 0644); err == nil {
-				if err := os.Rename(tmp, adblockFile); err == nil {
-					applied = append(applied, "adblock")
-					if pb, e := os.ReadFile(dnsmasqPidFile); e == nil {
-						if pid, _ := strconv.Atoi(strings.TrimSpace(string(pb))); pid > 0 {
-							_ = syscall.Kill(pid, syscall.SIGHUP)
-						}
+			if err := writeAtomic(adblockFile, []byte(hosts), 0644); err == nil {
+				applied = append(applied, "adblock")
+				if pb, e := os.ReadFile(dnsmasqPidFile); e == nil {
+					if pid, _ := strconv.Atoi(strings.TrimSpace(string(pb))); pid > 0 {
+						_ = syscall.Kill(pid, syscall.SIGHUP)
 					}
 				}
 			}
 		}
 	}
+	// display, clients, schedule, tokens: raw JSON; replace file atomically.
+	if len(bk.Display) > 0  { if writeAtomic(displayCfgPath, bk.Display, 0644) == nil { applied = append(applied, "display") } }
+	if len(bk.Clients) > 0  { if writeAtomic(clientsFile,    bk.Clients, 0644) == nil { applied = append(applied, "clients") } }
+	if len(bk.Schedule) > 0 { if writeAtomic(scheduleFile,   bk.Schedule, 0644) == nil { applied = append(applied, "schedule") } }
+	if len(bk.Tokens) > 0   { if writeAtomic(tokensFile,     bk.Tokens, 0600) == nil { applied = append(applied, "tokens") } }
 	writeJSON(w, 200, map[string]any{"restored": applied})
 }
 
