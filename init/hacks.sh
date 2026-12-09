@@ -8,7 +8,7 @@ MARKER="# --- orbic hacks adblock block ---"
 mkdir -p "$HACKS/var" "$HACKS/etc"
 log() { echo "$(date -Iseconds) $*" >> "$LOG"; }
 
-# dropbear
+# dropbear SSH
 start_dropbear() {
   [ -f "$HACKS/var/dropbear.pid" ] && kill -0 "$(cat $HACKS/var/dropbear.pid)" 2>/dev/null && return 0
   "$HACKS/bin/dropbear" \
@@ -22,7 +22,7 @@ stop_dropbear() {
   rm -f "$HACKS/var/dropbear.pid"
 }
 
-# idled (idle -> screensaver)
+# idled -> screensaver
 start_idled() {
   [ -f "$HACKS/var/idled.pid" ] && kill -0 "$(cat $HACKS/var/idled.pid)" 2>/dev/null && return 0
   "$HACKS/bin/orbic-idled" --idle=60 >/dev/null 2>>"$LOG" &
@@ -32,6 +32,19 @@ start_idled() {
 stop_idled() {
   [ -f "$HACKS/var/idled.pid" ] && kill "$(cat $HACKS/var/idled.pid)" 2>/dev/null
   rm -f "$HACKS/var/idled.pid"
+}
+
+# orbix-api: new admin backend
+start_orbix_api() {
+  [ -f "$HACKS/var/orbix-api.pid" ] && kill -0 "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null && return 0
+  "$HACKS/bin/orbix-api" -addr :8080 -root "$HACKS/web" \
+    >>"$HACKS/var/orbix-api.log" 2>&1 &
+  echo $! > "$HACKS/var/orbix-api.pid"
+  log "orbix-api started pid=$!"
+}
+stop_orbix_api() {
+  [ -f "$HACKS/var/orbix-api.pid" ] && kill "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null
+  rm -f "$HACKS/var/orbix-api.pid"
 }
 
 # DNS adblock
@@ -63,13 +76,14 @@ adblock_reload() {
 case "$1" in
   start|"")
     start_dropbear
+    start_orbix_api
     ensure_adblock_hosts; ensure_dnsmasq_hook
     start_idled
     ;;
-  stop)      stop_dropbear; stop_idled ;;
-  restart)   stop_dropbear; stop_idled; sleep 1; start_dropbear; start_idled ;;
+  stop)    stop_idled; stop_orbix_api; stop_dropbear ;;
+  restart) $0 stop; sleep 1; $0 start ;;
   status)
-    for svc in dropbear idled; do
+    for svc in dropbear idled orbix-api; do
       pidf="$HACKS/var/${svc}.pid"
       if [ -f "$pidf" ] && kill -0 "$(cat $pidf)" 2>/dev/null; then
         echo "$svc: running (pid $(cat $pidf))"
@@ -78,8 +92,8 @@ case "$1" in
       fi
     done
     if grep -qF "$MARKER" "$DNSMASQ_CONF" 2>/dev/null; then
-      lines=$(grep -cvE '^(#|$)' "$ADBLOCK_HOSTS" 2>/dev/null || echo 0)
-      echo "adblock: hooked, $lines active entries"
+      lines=$(grep -cvE '^(#|$)' "$ADBLOCK_HOSTS" 2>/dev/null)
+      echo "adblock: hooked, ${lines:-0} active entries"
     else
       echo "adblock: not hooked"
     fi ;;
