@@ -73,18 +73,38 @@ inlined into the goahead binary and talks to that UDS directly).
 
 ## Where to go next (ordered by effort)
 
-1. **Reconstruct `/etc/qmi_fw.conf`.** Study libqmi_cci to find its
-   parser. Known Qualcomm format includes a per-service transport
-   plugin spec; without a reference config from a working QCOM BSP,
-   this is RE-from-strings only.
-2. **Talk to `/data/qcmap_qmi_service_file` directly.** Skip libqmi
-   and libqcmap_client. Observe goahead's wire protocol (snoop by
-   attaching to the UDS as a listener before goahead connects, or
-   replay captured bytes).
-3. **Clean-room pure-Go QMUX client.** Avoid libqmi entirely; this
-   path (the earlier "Path B" suggestion) was dismissed as more
-   effort than Path A, but it has become the shortest remaining path
-   since Path A ran into a firmware stripping issue, not a code gap.
+Bottom line from investigation: **this firmware's goahead doesn't use
+libqcmap_client at all.** It talks to a separate `cpe_daemon` process
+over a custom XML-over-DGRAM IPC at `/tmp/MY_SOCKET`, via
+`libipcs_msg.so.0`. `cpe_daemon` holds the one healthy QCMAP_Client
+instance. So the remaining goahead-backed endpoints can be killed by
+either:
+
+1. **`libipcs_msg` subprocess helper.** Mirror the pattern of
+   qcmap_bridge but link against `libipcs_msg.so.0` and call
+   `ipcs_send_request_sync`. Needs: (a) RE'ing the 8-arg C signature
+   from goahead's call site (see `objdump -d` around `0x256bc`);
+   (b) learning the XML envelope format for each endpoint (snoop with
+   MITM below). Time: likely 2-3 hours per endpoint for the first
+   one, ~30 minutes per endpoint after the pattern is established.
+
+2. **DGRAM MITM at `/tmp/MY_SOCKET`.** Infrastructure is already
+   in-tree -- see `src/mitm_run2.sh` style setup in dev notes. The
+   capture gotcha is that goahead holds a persistent fd to the real
+   socket from boot, so you have to rename the real socket aside and
+   restart goahead for MITM to see traffic. One restart gives you
+   bytes for every `/action/*` that touches cpe_daemon; from there,
+   match bytes to endpoints.
+
+3. **IPC-router / QRTR transport for libqcmap_client.** The direct
+   bridge (this project) is currently blocked on `libqmi_cci` service
+   discovery returning 0 instances. Adding `/etc/qmi_fw.conf` with the
+   canonical 3-line Qualcomm debug config (included in the repo now)
+   didn't unblock it; the real issue is probably that QCMAP_MSGR
+   isn't published on qmux at all -- it lives only on the per-service
+   UDS at `/data/qcmap_qmi_service_file`, which libqmi_cci on this
+   firmware has no registered transport to reach. Lowest ROI of the
+   three.
 
 ## Known signatures (for future lift)
 
