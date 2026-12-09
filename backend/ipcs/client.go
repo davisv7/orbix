@@ -119,13 +119,26 @@ func Call(req *Request, timeout time.Duration) (*Response, error) {
 	return resp, nil
 }
 
-// Known-good request shapes captured from LD_PRELOAD traces.
-// Each is the exact bytes goahead sent to cpe_daemon for a given
-// /action/ handler. The dst/msgid/resplen combinations are
-// opaque -- we treat them as magic numbers until we RE more.
+// Known-good request shapes captured from LD_PRELOAD traces of
+// goahead talking to cpe_daemon. Each dst/msgid/resplen triple
+// is a goahead /action/* equivalent; we treat them as magic
+// numbers until we fully RE the dispatch table.
 var (
-	ReqGetProfile = Request{DstTask: 4, MsgID: 0, RespLen: 0xb48}
+	ReqGetProfile          = Request{DstTask: 4, MsgID: 0,      RespLen: 0xb48}
+	ReqGetWirelessInfo     = Request{DstTask: 5, MsgID: 0x64,   RespLen: 0x130}
+	ReqGetWifiStationInfo  = Request{DstTask: 2, MsgID: 0x1791, RespLen: 0x230}
+	ReqWifiStationScan     = Request{DstTask: 5, MsgID: 0x14,   RespLen: 0x374}
+	// GetMobileConnectionInfo returns the big struct with
+	// roamingstatus, datastatus, profileList, etc.
+	ReqGetMobileConnInfo   = Request{DstTask: 4, MsgID: 0xf,    RespLen: 0xb50}
 )
+
+// SetDataRoaming is a Set request: payload is the 4-byte allowed flag.
+func SetDataRoaming(allowed bool) *Request {
+	payload := []byte{0, 0, 0, 0}
+	if allowed { payload[0] = 1 }
+	return &Request{DstTask: 4, MsgID: 0x9, RespLen: 0, Payload: payload}
+}
 
 // ErrNotImplemented is returned for IPC methods whose request shape
 // hasn't been captured yet.

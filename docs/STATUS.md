@@ -41,19 +41,19 @@
 
 | Endpoint | Calls stock | Native? |
 |---|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT+CPIN/CSQ/COPS/CREG for SIM/signal/operator/roaming; goahead still fills DialStatus, InternetMode, VoLTE, NetworkType, PIN/PUK try counts (qcmap_bridge scaffolded but blocked on service discovery — see qcmap-bridge/README.md) |
-| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | no — same blocker as above |
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT for SIM/signal/operator/roaming; **ipcs-direct** for dataEnabled / dataRoamingAllowed (GetMobileConnectionInfo msgId=0xf); goahead still fills DialStatus, InternetMode, VoLTE, NetworkType, PIN/PUK try counts |
+| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | **yes** — ipcs-direct (dstTask=4 msgId=0x9 + u32 allowed payload) |
 | GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **yes** — native AT+CMGL (text mode) |
 | POST /api/v1/sms/send                 | SendSmsMessage | **yes** — native two-stage AT+CMGS |
 | POST /api/v1/ussd/dial                | UssdOrigReq | **yes** — native AT+CUSD |
 | POST /api/v1/system/reboot            | reboot | **yes** — exec /sbin/reboot |
 | GET /api/v1/firewall                  | GetFirewallCfg | **yes** — reads /data/mobileap_firewall.xml |
 | GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) | **yes** — parses `iptables -t nat -S PREROUTING_PORTFORWARDING` |
-| GET /api/v1/apn/profiles              | GetProfile | partial — XML read path TODO |
-| POST /api/v1/wifi/station/scan        | WifiStationScan | no — needs QCMAP WiFi driver access (no wpa_cli on device) |
-| GET /api/v1/wifi/station/info         | GetWifiStationInfo | no — same |
-| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | no — QCMAP owns the persistent state; raw hostapd writes get clobbered |
-| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | no — same |
+| GET /api/v1/apn/profiles              | GetProfile | **yes** — ipcs-direct (dstTask=4 msgId=0 respLen=0xb48), extracts "Verizon" + APN strings from binary response |
+| POST /api/v1/wifi/station/scan        | WifiStationScan | **yes** — ipcs-direct (dstTask=5 msgId=0x14), response is raw hex until fields are decoded |
+| GET /api/v1/wifi/station/info         | GetWifiStationInfo | **yes** — ipcs-direct (dstTask=2 msgId=0x1791), raw hex |
+| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | no — SET path still needs the request-payload shape captured |
+| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | **partial** — ipcs-direct GetWirelessInfo (dstTask=5 msgId=0x64) returns SSIDs + plaintext keys inline; goahead fallback remains for the formatted JSON until response parser lands |
 | POST /api/v1/admin/password           | ModifyPassword | no — update /etc/shadow or local creds file TODO |
 | GET+POST /api/v1/privacy/carrier-mgmt | GetCWMPInfo + GetOmadmServerIp (+ Set) | no — config file port TODO |
 | /api/v1/raw/{action|goform}/<name>    | generic passthrough to any of the 164 stock endpoints | n/a — escape hatch, keep |

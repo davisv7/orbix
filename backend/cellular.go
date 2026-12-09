@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"github.com/davisv7/orbix/backend/goahead"
+	"github.com/davisv7/orbix/backend/ipcs"
 )
 
 var (
@@ -174,37 +176,46 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 		ci.VolteStatus = wn.VolteStatus
 		ci.NetworkDetail = wn.NetworkDetailType
 	}
-	// Data roaming + data enabled flags via goahead.
-	// qcmap_bridge GetRoaming is scaffolded but returns 0 silently on
-	// this firmware (see cellular.go DialStatus comment).
-	var mc struct {
-		Retcode        int `json:"retcode"`
-		DataStatus     int `json:"datastatus"`
-		RoamingStatus  int `json:"roamingstatus"`
-	}
-	if err := gaCall("/action/GetMobileConnectionInfo", nil, &mc); err == nil {
-		ci.DataEnabled = mc.DataStatus == 1
-		ci.DataRoamingAllowed = mc.RoamingStatus == 1
+	// Data roaming + data enabled flags: try direct IPC first.
+	// cpe_daemon's GetMobileConnectionInfo returns a 2896-byte blob;
+	// the first two u32s hold datastatus and roamingstatus.
+	if ir, err := ipcs.Call(&ipcs.ReqGetMobileConnInfo, 5*time.Second); err == nil && len(ir.Payload) >= 8 {
+		ci.DataEnabled        = ir.Payload[0] == 1
+		ci.DataRoamingAllowed = ir.Payload[4] == 1
+	} else {
+		var mc struct {
+			Retcode        int `json:"retcode"`
+			DataStatus     int `json:"datastatus"`
+			RoamingStatus  int `json:"roamingstatus"`
+		}
+		if err := gaCall("/action/GetMobileConnectionInfo", nil, &mc); err == nil {
+			ci.DataEnabled = mc.DataStatus == 1
+			ci.DataRoamingAllowed = mc.RoamingStatus == 1
+		}
 	}
 	writeJSON(w, 200, ci)
 }
 
 // POST /api/v1/cellular/data-roaming  body: {allowed: true|false}
-// Goahead-backed: QCMAP_Client::SetRoaming via qcmap_bridge is
-// scaffolded but QMI service discovery fails on this firmware (see
-// qcmap-bridge/README.md).
+// Native: direct IPC to cpe_daemon (dstTask=4 msgId=0x9 + 4-byte flag).
+// Goahead fallback kept for safety.
 func dataRoamingSet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
 	var in struct{ Allowed bool `json:"allowed"` }
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, err.Error()); return
 	}
+	if _, err := ipcs.Call(ipcs.SetDataRoaming(in.Allowed), 5*time.Second); err == nil {
+		writeJSON(w, 200, map[string]any{"source": "ipcs-direct", "allowed": in.Allowed})
+		return
+	} else { log.Printf("ipcs SetDataRoaming failed: %v", err) }
+
 	status := 0; if in.Allowed { status = 1 }
 	var resp map[string]any
 	if err := gaCall("/action/SetMobileDataRoamingStatus", map[string]any{"status": status}, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
 	}
-	writeJSON(w, 200, map[string]any{"allowed": in.Allowed, "stockResp": resp})
+	writeJSON(w, 200, map[string]any{"source": "goahead-fallback", "allowed": in.Allowed, "stockResp": resp})
 }
 
 // --- SMS inbox (native AT+CMGL) ---

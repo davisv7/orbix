@@ -190,9 +190,17 @@ func extractApnProfiles(b []byte) []map[string]string {
 }
 
 // POST /api/v1/wifi/station/scan -- scan nearby Wi-Fi networks.
-// Internals: /action/WifiStationScan (goahead-backed, hidden in stock UI).
+// Native: direct IPC to cpe_daemon; goahead fallback for safety.
 func wifiStationScan(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
+	if ir, err := ipcs.Call(&ipcs.ReqWifiStationScan, 10*time.Second); err == nil {
+		writeJSON(w, 200, map[string]any{
+			"source":  "ipcs-direct",
+			"rawHex":  fmt.Sprintf("%x", ir.Payload),
+			"strings": extractAsciiRuns(ir.Payload, 4),
+		})
+		return
+	} else { log.Printf("ipcs WifiStationScan failed: %v", err) }
 	var resp any
 	if err := gaCall("/action/WifiStationScan", nil, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
@@ -202,11 +210,37 @@ func wifiStationScan(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/v1/wifi/station/info -- current Wi-Fi client (station) status.
 func wifiStationInfo(w http.ResponseWriter, r *http.Request) {
+	if ir, err := ipcs.Call(&ipcs.ReqGetWifiStationInfo, 5*time.Second); err == nil {
+		writeJSON(w, 200, map[string]any{
+			"source":  "ipcs-direct",
+			"rawHex":  fmt.Sprintf("%x", ir.Payload),
+			"strings": extractAsciiRuns(ir.Payload, 4),
+		})
+		return
+	} else { log.Printf("ipcs GetWifiStationInfo failed: %v", err) }
 	var resp any
 	if err := gaCall("/action/GetWifiStationInfo", nil, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
 	}
 	writeJSON(w, 200, resp)
+}
+
+// extractAsciiRuns pulls printable-ASCII strings of >= minLen out of
+// a binary blob -- a quick way to surface human-readable fields from
+// an IPC response we haven't fully decoded yet.
+func extractAsciiRuns(b []byte, minLen int) []string {
+	var out []string
+	var cur []byte
+	for _, c := range b {
+		if c >= 32 && c < 127 {
+			cur = append(cur, c)
+		} else {
+			if len(cur) >= minLen { out = append(out, string(cur)) }
+			cur = cur[:0]
+		}
+	}
+	if len(cur) >= minLen { out = append(out, string(cur)) }
+	return out
 }
 
 // GET /api/v1/system/logs?file=<name>&lines=<n>
@@ -340,9 +374,20 @@ var _ = strings.Contains
 
 // GET /api/v1/wifi/ssids/full -- GetWirelessInfo + decode securitykey plaintext
 // so the edit UI can show + modify current passwords inline.
-// Must refresh priKey first: the server rotates it per GetLoginInfo and
-// encodes outgoing securitykey values with its latest issued priKey.
+//
+// Native path: direct IPC to cpe_daemon. Response is 304 bytes of
+// binary that we scrape SSIDs out of; goahead fallback stays for the
+// decoded-password field because the direct response uses a different
+// (unencoded) format than the goahead JSON.
 func wifiSSIDsFull(w http.ResponseWriter, r *http.Request) {
+	if ir, err := ipcs.Call(&ipcs.ReqGetWirelessInfo, 5*time.Second); err == nil {
+		writeJSON(w, 200, map[string]any{
+			"source":  "ipcs-direct",
+			"rawHex":  fmt.Sprintf("%x", ir.Payload),
+			"strings": extractAsciiRuns(ir.Payload, 4),
+		})
+		return
+	} else { log.Printf("ipcs GetWirelessInfo failed: %v", err) }
 	g, err := getGoahead()
 	if err != nil { writeErr(w, 500, err.Error()); return }
 	if err := g.RefreshPriKey(); err != nil {
