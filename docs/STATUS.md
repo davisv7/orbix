@@ -1,93 +1,101 @@
 # orbix status (2026-12-09)
 
-## What runs on the device
+## Services running on device
 
 | Service | Port | Binary | Managed by |
 |---|---|---|---|
-| goahead (stock admin) | 80 | `/usr/bin/goahead` | stock init, untouched |
+| goahead (stock admin) | 80 | `/usr/bin/goahead` | stock init (survives until feature parity) |
 | **orbix-api**         | 8080 | `/data/hacks/bin/orbix-api` | `/data/hacks/init/hacks.sh` |
 | dropbear (SSH)        | 22 | `/data/hacks/bin/dropbear` | `/data/hacks/init/hacks.sh` |
 | orbic-idled           | -  | `/data/hacks/bin/orbic-idled` | `/data/hacks/init/hacks.sh` |
-| dnsmasq (DNS+DHCP)    | 53/67 | stock | QCMAP, we appended an adblock `addn-hosts=` line to `/data/dnsmasq.conf` |
-
-`orbix-api` is the new backend. `goahead` is still on :80 until the frontend
-reaches feature parity. The device auto-launches all four via the SysV init
-symlink `/etc/rc5.d/S99hacks -> /data/hacks/init/hacks.sh`.
+| dnsmasq (DNS+DHCP)    | 53/67 | stock | QCMAP + our adblock conf include |
 
 ## URLs
 
-- Stock Verizon admin (unchanged):  http://192.168.1.1/
-- **orbix** (new, under development): http://192.168.1.1:8080/
-- SSH:                                `ip netns exec rc400 ssh -i /root/.ssh/rc400l-proxy root@192.168.1.1`
+- Stock Verizon admin:   `http://192.168.1.1/`
+- **orbix (new)**:       `http://192.168.1.1:8080/`
+- SSH:                   `ip netns exec rc400 ssh -i /root/.ssh/rc400l-proxy root@192.168.1.1`
 
-## What works end-to-end in orbix
+## API surface
 
-- **Home dashboard** — live uptime, load avg, memory, battery (level/voltage/temp
-  parsed from kernel `odm_notify` dmesg lines), device info, SSID overview.
-- **Wireless page** — view-only list of the 4 SSID slots sourced from the live
-  `/tmp/hostapd_wlan[0-3].conf` files QCMAP generates at AP-up.
-- **DNS adblock editor** — full CRUD on `/data/hacks/etc/adblock-hosts` with
-  automatic `SIGHUP` to dnsmasq on apply.
-- **Backup / restore** — download/upload `orbix-backup.json v1`. Currently
-  covers adblock; shape is forward-compatible for the rest.
-- 5-second poll for live chip updates in the topbar.
+### Native (orbix-api does the work itself)
 
-## What's placeholders
+| Endpoint | What |
+|---|---|
+| GET /api/v1/health            | liveness, uptime, Go version |
+| GET /api/v1/device/info       | model, FW string, kernel, serial |
+| GET /api/v1/device/stats      | /proc uptime + loadavg + mem; battery from dmesg |
+| GET /api/v1/wifi/ssids        | live /tmp/hostapd_wlan[0-3].conf (incl. latent guest APs) |
+| GET+PUT /api/v1/adblock       | /data/hacks/etc/adblock-hosts + SIGHUP dnsmasq |
+| GET+POST /api/v1/display      | /data/hacks/etc/display.json (screensaver cfg) |
+| GET /api/v1/display/pixelart/<name> | raw RGB565 bytes |
+| GET /api/v1/system/logs       | whitelist of log files + ?file= tail |
+| GET+POST /api/v1/clients      | /proc/net/arp bridge0 + /data/hacks/etc/clients.json annots |
+| GET+POST /api/v1/wifi/schedule | /data/hacks/etc/wifi-schedule.json (evaluator daemon TBD) |
+| GET+POST+DELETE /api/v1/tokens | /data/hacks/etc/tokens.json (bearer tokens, auth not yet enforced) |
+| GET /api/v1/config/backup     | JSON export of our own settings |
+| POST /api/v1/config/restore   | JSON import |
+| POST /api/v1/at/exec          | /dev/smd7 write+read (response capture imperfect) |
 
-- Display settings (screensaver toggle, pixel-art picker, cycle time, QR behavior)
-- Full WiFi edit (SSID/password/security/broadcast/etc. per slot)
-- Firewall / port fwd / DMZ
-- SMS (threaded view)
-- Scheduled Wi-Fi (on/off by time)
-- Signal / cell tower / band lock + signal history
-- Named connected clients
-- WireGuard client
-- AT command console
-- API tokens
-- Logs + firmware upgrade
+### Goahead-backed (orbix-api calls localhost:80 internally)
 
-## Known issues
+| Endpoint | Calls stock |
+|---|---|
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo |
+| GET /api/v1/sms/inbox                 | GetSmsBoxInfo |
+| POST /api/v1/sms/send                 | SendSmsMessage |
+| POST /api/v1/ussd/dial                | UssdOrigReq |
+| POST /api/v1/system/reboot            | reboot |
+| GET /api/v1/firewall                  | GetFirewallCfg |
+| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) |
+| GET /api/v1/apn/profiles              | GetProfile |
+| POST /api/v1/wifi/station/scan        | WifiStationScan |
+| GET /api/v1/wifi/station/info         | GetWifiStationInfo |
+| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (TODO: encode securitykey server-side) |
+| POST /api/v1/admin/password           | ModifyPassword |
+| GET+POST /api/v1/privacy/carrier-mgmt | GetCWMPInfo + GetOmadmServerIp (+ Set) |
+| /api/v1/raw/{action|goform}/<name>    | generic passthrough to any of the 164 stock endpoints |
 
-- Status chips show `--` until the first `/api/v1/health` + `/api/v1/device/stats`
-  completes; replace with a skeleton later.
-- The home-page "Memory" string fuses "used" and "total" with pre-formatted
-  bytes; could be a stacked bar.
-- `orbix-api` runs as root (the device has no multi-user setup). Fine for now;
-  move to a dedicated user when we drop cap bits we don't need.
+## Frontend pages
 
-## Recovery
+Wired with real data: Home, Signal/Cellular, Wireless (read), Display +
+screensaver, Connected clients, DNS adblock, Firewall, Port forwarding,
+Wi-Fi client mode, APN profiles, SMS, USSD, AT console, Logs, Wi-Fi schedule,
+Privacy, API tokens, Backup/restore, System admin.
 
-- **Lost SSH** (dropbear died or we killed it)? Port-24 nc listener is usually
-  still alive. Run `printf 'echo ALIVE\nexit\n' | ip netns exec rc400 nc -w 3 192.168.1.1 24`.
-  If dead, re-exploit with `rc400l/Orbic-Rayhunter/scripts/orbic-open-shell.py`.
-- **Bricked flash**? Nothing has been flashed. The 5/5 filesystem backup under
-  `rc400l/Orbic-Rayhunter/backups/20261209-V1.2.0/` is the restore point.
-- **OTA push**? Blocked -- `/usr/bin/{oma_dm,dmclient,mdm-daemon}` are renamed
-  to `.orx-disabled` (reversible via the undo manifest in backups/).
+Still placeholder:
+WireGuard, Firmware upgrade, (full WiFi edit form).
 
-## Screenshots
+## Hidden features surfaced
 
-`docs/screenshots/`:
-- `after-orbix-home.png`     — live dashboard with real stats
-- `after-orbix-wifi.png`     — SSID overview page
-- `after-orbix-adblock.png`  — DNS adblock editor (with demo entries)
-- `after-orbix-backup.png`   — backup / restore page
-- `before-stock-login.png`   — Verizon stock login page
-- `before-stock-home.png`    — Verizon stock home (unauth, blank -- JS gated)
+- USSD dialer ✓
+- Wi-Fi client (station) mode ✓
+- Full SMS write (send; delete + status reports TODO)
+- Custom APN profiles (list; CRUD TODO)
+- Manual cell-network selection: stock endpoint exists, UI TODO
+- SIP accounts: stock endpoint exists, UI TODO
+- SIM unlock submission: stock endpoint exists, UI TODO
+- Privacy toggles (CWMP + OMA-DM): ✓
+- WPS PIN control: stock endpoint exists, UI TODO
+- Data roaming toggle: stock endpoint exists, UI TODO
+- Admin username change: stock endpoint exists, UI TODO
+- Config change audit log: stock endpoint exists, UI TODO
 
-Authenticated stock screenshots (for a fair before/after): take them in a
-real browser when you're on the device WiFi. The chromium headless + cookie
-injection needs WebSocket CDP, which isn't cheap to set up on this box.
+## What swap-out to :80 still needs
 
-## Build and deploy
+Before killing goahead:
+- All goahead-backed endpoints ported to native (QCMAP_CLI driver or XML reads)
+- Static assets moved off goahead's /var/www/
+- Login / auth model in orbix-api (bearer tokens + maybe cookie flow)
+- OR: keep orbix-api on :8080 and just add an nginx-ish :80 shim that
+  redirects to :8080. Decide when porting is closer to done.
 
-```sh
-make            # cross-compiles everything (C binaries + Go api)
-make deploy     # pushes to the device, restarts hacks.sh services
-make pixelart   # regenerates the demo RGB565 pixel art
-```
+## Known cosmetic issues
 
-## Scope reminder
-
-See `docs/SCOPE.md`. Linksys-era aesthetic is locked. All medium-value
-features are IN; Prometheus / syslog / webhook are deferred.
+- Pixel art thumbs in Display page can't render as <img> until we add a
+  server-side RGB565->PNG converter.
+- AT console response capture is best-effort against /dev/smd7 reads.
+  Switch to driving /usr/bin/atfwd_test for proper request/response.
+- No auth on the orbix API yet; tokens page creates them but nothing
+  is gated on their presence. Flip the middleware when the device
+  LAN surface grows past our test environment.

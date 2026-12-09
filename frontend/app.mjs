@@ -51,6 +51,9 @@ const NAV = [
     { id: "ussd",     label: "USSD dialer" },
     { id: "atcon",    label: "AT console" },
     { id: "logs",     label: "Logs" },
+    { id: "schedule", label: "Wi-Fi schedule" },
+    { id: "privacy",  label: "Privacy" },
+    { id: "tokens",   label: "API tokens" },
     { id: "backup",   label: "Backup/restore" },
     { id: "upgrade",  label: "Firmware" },
     { id: "admin",    label: "System admin" },
@@ -685,6 +688,153 @@ function Clients() {
     `}`;
 }
 
+/* ---------- API tokens ---------- */
+function Tokens() {
+  const [rows, setRows] = useState([]);
+  const [name, setName] = useState("");
+  const [newTok, setNewTok] = useState(null);
+  const load = () => j("/api/v1/tokens").then(r => setRows(r || [])).catch(() => {});
+  useEffect(load, []);
+  const create = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await j("/api/v1/tokens", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ name }) });
+      setNewTok(r); setName(""); load();
+    } catch (e) { alert("Error: " + e); }
+  };
+  const revoke = async (shortTok) => {
+    const id = shortTok.split("...")[0];
+    if (!confirm(`Revoke token ${shortTok}?`)) return;
+    try {
+      await j("/api/v1/tokens/" + encodeURIComponent(id), { method:"DELETE" });
+      load();
+    } catch (e) { alert("Revoke failed: " + e); }
+  };
+  return html`
+    <div class="pane">
+      <h1>API tokens</h1>
+      <p>Bearer tokens for scripted access to <code>/api/v1/*</code>. Auth is not
+         yet enforced on the orbix API; when it is, these tokens become the way in.</p>
+      <h2>Existing</h2>
+      ${rows.length === 0 ? html`<p class="status-off">No tokens yet.</p>` : html`
+        <table class="table">
+          <thead><tr><th>Name</th><th>Token (prefix...suffix)</th><th>Created</th><th></th></tr></thead>
+          <tbody>
+            ${rows.map(t => html`<tr>
+              <td>${t.name || "(unnamed)"}</td>
+              <td class="num">${t.token}</td>
+              <td class="num">${t.created}</td>
+              <td><button class="btn" onClick=${() => revoke(t.token)}>Revoke</button></td>
+            </tr>`)}
+          </tbody>
+        </table>
+      `}
+    </div>
+    <div class="pane">
+      <h2>Create token</h2>
+      <form onSubmit=${create}>
+        <div class="field"><label>Name</label>
+          <input type="text" value=${name} onInput=${e => setName(e.target.value)} placeholder="my-script" /></div>
+        <button class="btn primary" type="submit">Create</button>
+      </form>
+      ${newTok && html`
+        <h2 style="margin-top:12px">Your new token</h2>
+        <div class="err">Save this now; it will not be shown again.</div>
+        <pre style="font: 11px var(--mono); background: #f4f6fb; padding: 10px; border: 1px solid var(--rule); user-select:all">${newTok.token}</pre>
+        <p>Use: <code>Authorization: Bearer ${newTok.token}</code></p>
+      `}
+    </div>`;
+}
+
+/* ---------- Wi-Fi schedule ---------- */
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+function Schedule() {
+  const [sched, setSched] = useState({ enabled: false, windows: [] });
+  const [saveMsg, setSaveMsg] = useState("");
+  const [now, setNow] = useState("");
+  useEffect(() => {
+    j("/api/v1/wifi/schedule").then(d => { setSched(d.schedule || {enabled:false, windows:[]}); setNow(`${d.now} (${d.weekday})`); }).catch(() => {});
+  }, []);
+  const toggleDay = (i, d) => {
+    const win = {...sched.windows[i]};
+    win.days = (win.days || []).includes(d) ? win.days.filter(x => x !== d) : [...(win.days || []), d];
+    const windows = [...sched.windows]; windows[i] = win;
+    setSched({...sched, windows});
+  };
+  const setWinField = (i, k, v) => {
+    const win = {...sched.windows[i], [k]: v};
+    const windows = [...sched.windows]; windows[i] = win;
+    setSched({...sched, windows});
+  };
+  const addWin = () => setSched({...sched, windows:[...sched.windows, {days:["Mon","Tue","Wed","Thu","Fri"], from:"07:00", to:"22:00", enable:true}]});
+  const rmWin = (i) => setSched({...sched, windows: sched.windows.filter((_,j) => j !== i)});
+  const save = async () => {
+    try {
+      await j("/api/v1/wifi/schedule", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(sched) });
+      setSaveMsg("Saved. (Evaluator daemon that flips Wi-Fi is forthcoming.)");
+    } catch (e) { setSaveMsg("Error: " + e); }
+  };
+  return html`
+    <div class="pane">
+      <h1>Wi-Fi schedule</h1>
+      <p>Windows of time when Wi-Fi is on or off. Device clock now: <code>${now}</code>.</p>
+      <div class="field">
+        <label><input type="checkbox" checked=${sched.enabled} onChange=${e => setSched({...sched, enabled: e.target.checked})} /> Enable scheduling</label>
+      </div>
+      ${sched.windows.map((w, i) => html`
+        <div class="pane" style="padding: 8px; margin-bottom: 8px">
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <span><b>Window ${i+1}</b></span>
+            ${DAYS.map(d => html`
+              <label style="margin-left:4px"><input type="checkbox" checked=${(w.days||[]).includes(d)} onChange=${() => toggleDay(i, d)} /> ${d}</label>
+            `)}
+            <span>From <input type="text" value=${w.from} style="width:60px" onInput=${e => setWinField(i, "from", e.target.value)} /></span>
+            <span>To <input type="text" value=${w.to} style="width:60px" onInput=${e => setWinField(i, "to", e.target.value)} /></span>
+            <label><input type="checkbox" checked=${w.enable} onChange=${e => setWinField(i, "enable", e.target.checked)} /> Wi-Fi ON during window</label>
+            <button class="btn" onClick=${() => rmWin(i)}>Remove</button>
+          </div>
+        </div>
+      `)}
+      <button class="btn" onClick=${addWin}>Add window</button>
+      <button class="btn primary" onClick=${save} style="margin-left:8px">Save schedule</button>
+      ${saveMsg && html`<div style="margin-top:8px"><code>${saveMsg}</code></div>`}
+    </div>`;
+}
+
+/* ---------- Privacy toggles ---------- */
+function Privacy() {
+  const [data, setData] = useState(null);
+  const [cwmp, setCWMP] = useState("");
+  const [oma, setOma] = useState("");
+  const [result, setResult] = useState(null);
+  useEffect(() => { j("/api/v1/privacy/carrier-mgmt").then(d => { setData(d); setCWMP(d?.cwmp?.url || ""); setOma(d?.omadm?.ip || ""); }).catch(() => {}); }, []);
+  const apply = async () => {
+    try {
+      const r = await j("/api/v1/privacy/carrier-mgmt", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ cwmpServer: cwmp, omadmServer: oma }) });
+      setResult(r);
+    } catch (e) { setResult({ error: String(e) }); }
+  };
+  return html`
+    <div class="pane">
+      <h1>Privacy / carrier remote management</h1>
+      <p>Two channels the carrier can use to remotely re-configure your device:
+        <b>CWMP / TR-069</b> and <b>OMA-DM</b>. Clear them to disable.</p>
+      <div class="field"><label>CWMP / TR-069 server URL</label>
+        <input type="text" value=${cwmp} onInput=${e => setCWMP(e.target.value)} style="width:480px" placeholder="(empty = disabled)" /></div>
+      <div class="field"><label>OMA-DM server IP</label>
+        <input type="text" value=${oma} onInput=${e => setOma(e.target.value)} style="width:480px" placeholder="(empty = disabled)" /></div>
+      <button class="btn primary" onClick=${apply}>Apply</button>
+      ${data && html`
+        <h2>Current (raw)</h2>
+        <pre style="font: 10px var(--mono); background: #f4f6fb; padding: 8px; border: 1px solid var(--rule);">${JSON.stringify(data, null, 2)}</pre>
+      `}
+      ${result && html`
+        <h2>Result</h2>
+        <pre style="font: 10px var(--mono); background: #f4f6fb; padding: 8px; border: 1px solid var(--rule);">${JSON.stringify(result, null, 2)}</pre>
+      `}
+    </div>`;
+}
+
 /* ---------- Router ---------- */
 function App() {
   const [page, setPage] = useState(() => (location.hash || "#home").slice(1) || "home");
@@ -740,6 +890,9 @@ function App() {
     case "display": content = html`<${Display} />`; break;
     case "atcon":   content = html`<${ATConsole} />`; break;
     case "clients": content = html`<${Clients} />`; break;
+    case "tokens":  content = html`<${Tokens} />`; break;
+    case "schedule":content = html`<${Schedule} />`; break;
+    case "privacy": content = html`<${Privacy} />`; break;
     default:        content = html`<${Placeholder} id=${page} />`;
   }
 
