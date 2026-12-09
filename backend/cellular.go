@@ -139,12 +139,19 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 		if ci.SimStatus == 0 { ci.SimStatus = pin.SimStatus }
 		if ci.PinStatus == 0 { ci.PinStatus = pin.PinStatus }
 	}
-	var dial struct {
-		Retcode int `json:"retcode"`
-		Status  int `json:"status"`
-	}
-	if err := gaCall("/action/GetDialStatus", nil, &dial); err == nil {
-		ci.DialStatus = dial.Status
+	// Native: qcmap_bridge -> QCMAP_Client::GetWWANStatus(v4, v6).
+	// The UI only shows a single "dial state" field; prefer v4 since
+	// IPv6 may be disabled or still negotiating independently.
+	if v4, _, err := qcmapWWANStatus(); err == nil {
+		ci.DialStatus = int(v4)
+	} else {
+		var dial struct {
+			Retcode int `json:"retcode"`
+			Status  int `json:"status"`
+		}
+		if err := gaCall("/action/GetDialStatus", nil, &dial); err == nil {
+			ci.DialStatus = dial.Status
+		}
 	}
 	var mode struct {
 		Retcode int `json:"retcode"`
@@ -170,7 +177,12 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 		ci.VolteStatus = wn.VolteStatus
 		ci.NetworkDetail = wn.NetworkDetailType
 	}
-	// Data roaming allowed-state (distinct from "currently roaming")
+	// Data roaming allowed-state (distinct from "currently roaming").
+	// Native path first via qcmap_bridge; fall back to goahead for
+	// DataStatus which we don't yet have a QCMAP method for.
+	if allowed, err := qcmapRoaming(); err == nil {
+		ci.DataRoamingAllowed = allowed
+	}
 	var mc struct {
 		Retcode        int `json:"retcode"`
 		DataStatus     int `json:"datastatus"`
@@ -178,26 +190,31 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := gaCall("/action/GetMobileConnectionInfo", nil, &mc); err == nil {
 		ci.DataEnabled = mc.DataStatus == 1
-		ci.DataRoamingAllowed = mc.RoamingStatus == 1
+		if !ci.DataRoamingAllowed { ci.DataRoamingAllowed = mc.RoamingStatus == 1 }
 	}
 	writeJSON(w, 200, ci)
 }
 
 // POST /api/v1/cellular/data-roaming  body: {allowed: true|false}
-// Internals: /action/SetMobileDataRoamingStatus (goahead-backed).
+// Native: qcmap_bridge -> QCMAP_Client::SetRoaming(allowed). Falls
+// back to goahead /action/SetMobileDataRoamingStatus if the bridge
+// isn't deployed yet.
 func dataRoamingSet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
 	var in struct{ Allowed bool `json:"allowed"` }
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, err.Error()); return
 	}
-	status := 0
-	if in.Allowed { status = 1 }
+	flag := "0"; if in.Allowed { flag = "1" }
+	if _, err := qcmapCall("set-roaming", flag); err == nil {
+		writeJSON(w, 200, map[string]any{"source": "qcmap-bridge", "allowed": in.Allowed}); return
+	}
+	status := 0; if in.Allowed { status = 1 }
 	var resp map[string]any
 	if err := gaCall("/action/SetMobileDataRoamingStatus", map[string]any{"status": status}, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
 	}
-	writeJSON(w, 200, map[string]any{"allowed": in.Allowed, "stockResp": resp})
+	writeJSON(w, 200, map[string]any{"source": "goahead-fallback", "allowed": in.Allowed, "stockResp": resp})
 }
 
 // --- SMS inbox (native AT+CMGL) ---

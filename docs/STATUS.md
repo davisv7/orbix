@@ -41,7 +41,8 @@
 
 | Endpoint | Calls stock | Native? |
 |---|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT+CPIN/CSQ/COPS/CREG cover SIM, signal, operator, roaming; goahead fills DialStatus, InternetMode, VoLTE, NetworkType, PIN/PUK try counts |
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT+CPIN/CSQ/COPS/CREG for SIM/signal/operator/roaming; **qcmap_bridge GetWWANStatus** for DialStatus; **qcmap_bridge GetRoaming** for dataRoamingAllowed; goahead still fills InternetMode, VoLTE, NetworkType, PIN/PUK try counts |
+| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | **yes** — qcmap_bridge SetRoaming (goahead fallback preserved) |
 | GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **yes** — native AT+CMGL (text mode) |
 | POST /api/v1/sms/send                 | SendSmsMessage | **yes** — native two-stage AT+CMGS |
 | POST /api/v1/ussd/dial                | UssdOrigReq | **yes** — native AT+CUSD |
@@ -85,11 +86,32 @@ WireGuard, Firmware upgrade, (full WiFi edit form).
 ## What swap-out to :80 still needs
 
 Before killing goahead:
-- All goahead-backed endpoints ported to native (QCMAP_CLI driver or XML reads)
+- Remaining goahead-backed endpoints ported — see table above for the
+  five or six still in the "no" column; all require QCMAP IPC with
+  bigger struct arguments (qcmap_msgr_wlan_mode_enum_v01,
+  qcmap_msgr_access_profile_v01, qcmap_msgr_station_mode_config_v01,
+  qcmap_msgr_guest_profile_config_v01). Signatures are visible in
+  nm | c++filt; struct layouts need to be RE'd from the binary (not
+  recoverable from public sources -- see qcmap-bridge/README.md).
 - Static assets moved off goahead's /var/www/
-- Login / auth model in orbix-api (bearer tokens + maybe cookie flow)
+- Login / auth model in orbix-api (bearer tokens — done)
 - OR: keep orbix-api on :8080 and just add an nginx-ish :80 shim that
   redirects to :8080. Decide when porting is closer to done.
+
+## qcmap_bridge helper
+
+Cross-compiled ARMv7 C++ binary at `/data/hacks/bin/qcmap_bridge`. Links
+against the device's own `/usr/lib/libqcmap_client.so.1` (which hosts
+the `QCMAP_Client` class) and talks to the running
+`QCMAP_ConnectionManager` over QMI via qmuxd. Method signatures were
+reconstructed from `nm -D | c++filt` on the stock binary; see
+`qcmap-bridge/src/qcmap_min.h` for the hand-rolled header. Caveats:
+- `~QCMAP_Client()` segfaults on this firmware (our reconstructed
+  layout likely misses an internal field it tries to free); we call
+  `_exit()` after each command instead of letting dtors run.
+- Build pins `__libc_start_main` to GLIBC_2.4 via a .symver shim so
+  the binary matches the device's glibc 2.22 ABI.
+- Rerun `qcmap-bridge/bootstrap-sysroot.sh` after any firmware update.
 
 ## Known cosmetic issues
 
