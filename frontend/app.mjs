@@ -33,7 +33,8 @@ const NAV = [
   ]},
   { group: "Wi-Fi",   items: [
     { id: "wifi",     label: "Wireless" },
-    { id: "display",  label: "Display" },
+    { id: "display",  label: "Display + screensaver" },
+    { id: "clients",  label: "Connected clients" },
   ]},
   { group: "Network", items: [
     { id: "adblock",  label: "DNS adblock" },
@@ -48,9 +49,9 @@ const NAV = [
   { group: "System",  items: [
     { id: "sms",      label: "SMS" },
     { id: "ussd",     label: "USSD dialer" },
+    { id: "atcon",    label: "AT console" },
     { id: "logs",     label: "Logs" },
     { id: "backup",   label: "Backup/restore" },
-    { id: "at",       label: "AT console" },
     { id: "upgrade",  label: "Firmware" },
     { id: "admin",    label: "System admin" },
   ]},
@@ -537,6 +538,153 @@ function Logs() {
     </div>`;
 }
 
+/* ---------- Display + screensaver settings ---------- */
+function Display() {
+  const [data, setData] = useState(null);
+  const [cfg, setCfg] = useState(null);
+  const [saveMsg, setSaveMsg] = useState("");
+  useEffect(() => { j("/api/v1/display").then(d => { setData(d); setCfg(d.config); }).catch(() => {}); }, []);
+  if (!cfg) return html`<div class="pane"><h1>Display + screensaver</h1><p>Loading...</p></div>`;
+  const set = (k, v) => setCfg({...cfg, [k]: v});
+  const toggleArt = (name) => {
+    const cur = cfg.pixelArt || data.available;
+    const has = cur.includes(name);
+    set("pixelArt", has ? cur.filter(n => n !== name) : [...cur, name]);
+  };
+  const save = async () => {
+    try {
+      const r = await j("/api/v1/display", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(cfg) });
+      setSaveMsg(r.ok ? "Saved. (The idle daemon needs a restart to pick this up -- forthcoming.)" : JSON.stringify(r));
+    } catch (e) { setSaveMsg("Error: " + e); }
+  };
+  const enabledSet = new Set(cfg.pixelArt || data.available);
+  return html`
+    <div class="pane">
+      <h1>Display + screensaver</h1>
+      <div class="field">
+        <label><input type="checkbox" checked=${cfg.enabled} onChange=${e => set("enabled", e.target.checked)} /> Auto-run screensaver when idle</label>
+      </div>
+      <div class="field"><label>Idle seconds before screensaver starts</label>
+        <input type="text" value=${cfg.idleSeconds} onInput=${e => set("idleSeconds", parseInt(e.target.value) || 0)} /></div>
+      <div class="field"><label>Seconds per screen in cycle</label>
+        <input type="text" value=${cfg.cycleSeconds} onInput=${e => set("cycleSeconds", parseInt(e.target.value) || 1)} /></div>
+      <div class="field"><label>Screens in cycle (comma-separated: spiral, pixelart, qrwifi)</label>
+        <input type="text" value=${(cfg.screens || []).join(",")} onInput=${e => set("screens", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></div>
+      <div class="field">
+        <label><input type="checkbox" checked=${cfg.showQrForAllSsids} onChange=${e => set("showQrForAllSsids", e.target.checked)} /> Cycle QR codes through all enabled SSIDs (vs primary only)</label>
+      </div>
+    </div>
+    <div class="pane">
+      <h2>Pixel art gallery</h2>
+      <table class="table">
+        <thead><tr><th>Preview</th><th>File</th><th>Enabled</th></tr></thead>
+        <tbody>
+          ${(data.available || []).map(n => html`
+            <tr>
+              <td><img src="/api/v1/display/pixelart/${encodeURIComponent(n)}" alt="${n}" style="width:64px;height:64px;image-rendering:pixelated;background:#eee" onError=${e => e.target.style.display='none'} /></td>
+              <td><code>${n}</code></td>
+              <td><input type="checkbox" checked=${enabledSet.has(n)} onChange=${() => toggleArt(n)} /></td>
+            </tr>`)}
+        </tbody>
+      </table>
+      <p style="font-size:10px;color:var(--ink-mute)">Preview thumbs load the raw RGB565 bytes as octet-stream; browser can't render them inline as images until we add a server-side conversion. Toggle enable/disable works today.</p>
+    </div>
+    <div class="pane">
+      <button class="btn primary" onClick=${save}>Save display settings</button>
+      ${saveMsg && html`<div style="margin-top:8px"><code>${saveMsg}</code></div>`}
+    </div>`;
+}
+
+/* ---------- AT console ---------- */
+function ATConsole() {
+  const [cmd, setCmd] = useState("AT");
+  const [history, setHistory] = useState([]);
+  const send = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await j("/api/v1/at/exec", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ command: cmd }) });
+      setHistory(h => [r, ...h].slice(0, 30));
+    } catch (e) { setHistory(h => [{command: cmd, error: String(e)}, ...h].slice(0, 30)); }
+  };
+  const cheat = [
+    ["AT",             "modem ping"],
+    ["AT+CGMM",        "model id"],
+    ["AT+CGSN",        "IMEI"],
+    ["AT+CSQ",         "signal quality"],
+    ["AT+COPS?",       "current operator"],
+    ["AT+CGREG?",      "LTE registration"],
+    ["AT+CGACT?",      "PDP contexts"],
+  ];
+  return html`
+    <div class="pane">
+      <h1>AT command console</h1>
+      <p>Direct modem AT access. Pipes over <code>/dev/smd7</code> (override via <code>ORBIX_AT_DEVICE</code>).
+      Response capture is best-effort for the first cut; refined once we see real output shapes.</p>
+      <form onSubmit=${send}>
+        <div class="field"><label>Command</label>
+          <input type="text" value=${cmd} onInput=${e => setCmd(e.target.value)} style="width:400px" /></div>
+        <button class="btn primary" type="submit">Send</button>
+        <span style="margin-left:12px;font-size:10px;color:var(--ink-mute)">Quick commands:
+          ${cheat.map(([c, n]) => html`<a href="#" onClick=${e => { e.preventDefault(); setCmd(c); }} style="margin-left:6px"><code>${c}</code></a>`)}
+        </span>
+      </form>
+    </div>
+    ${history.map(r => html`
+      <div class="pane">
+        <div style="font-family: var(--mono); color: var(--navy);"><b>&gt;</b> ${r.command} <span style="float:right;font-size:10px;color:var(--ink-mute)">${r.elapsed || ""}</span></div>
+        ${r.error
+          ? html`<div class="err">${r.error}</div>`
+          : html`<pre style="font: 10px var(--mono); margin: 4px 0 0 0; background: #0e0d0b; color: #c3c0b5; padding: 8px; border: 1px solid var(--rule); white-space:pre-wrap">${r.response || "(empty response)"}</pre>`}
+      </div>
+    `)}`;
+}
+
+/* ---------- Connected clients ---------- */
+function Clients() {
+  const [rows, setRows] = useState([]);
+  const [editing, setEditing] = useState(null);
+  const [draft, setDraft] = useState({label:"", note:"", blocked:false});
+  const load = () => j("/api/v1/clients").then(setRows).catch(() => {});
+  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, []);
+  const startEdit = (row) => { setEditing(row.mac); setDraft({label: row.label, note: row.note, blocked: row.blocked}); };
+  const save = async () => {
+    try {
+      await j("/api/v1/clients", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ mac: editing, ...draft }) });
+      setEditing(null); load();
+    } catch (e) { alert("Save failed: " + e); }
+  };
+  return html`
+    <div class="pane">
+      <h1>Connected clients</h1>
+      <p>Devices currently on the LAN (from kernel ARP for bridge0). Add labels + notes;
+         block toggle is a flag we'll wire to iptables in the next pass.</p>
+      <table class="table">
+        <thead><tr><th>Label</th><th>IP</th><th>MAC</th><th>Note</th><th>Blocked</th><th></th></tr></thead>
+        <tbody>
+          ${rows.map(r => html`
+            <tr>
+              <td>${r.label || html`<span class="status-off">(unnamed)</span>`}</td>
+              <td class="num">${r.ip}</td>
+              <td class="num">${r.mac}</td>
+              <td>${r.note || ""}</td>
+              <td>${r.blocked ? html`<span class="err">yes</span>` : html`<span class="status-off">no</span>`}</td>
+              <td><button class="btn" onClick=${() => startEdit(r)}>Edit</button></td>
+            </tr>`)}
+        </tbody>
+      </table>
+    </div>
+    ${editing && html`
+      <div class="pane">
+        <h2>Edit ${editing}</h2>
+        <div class="field"><label>Label</label><input type="text" value=${draft.label} onInput=${e => setDraft({...draft, label: e.target.value})} /></div>
+        <div class="field"><label>Note</label><input type="text" value=${draft.note} onInput=${e => setDraft({...draft, note: e.target.value})} style="width:400px" /></div>
+        <div class="field"><label><input type="checkbox" checked=${draft.blocked} onChange=${e => setDraft({...draft, blocked: e.target.checked})} /> Block this device</label></div>
+        <button class="btn primary" onClick=${save}>Save</button>
+        <button class="btn" onClick=${() => setEditing(null)} style="margin-left:8px">Cancel</button>
+      </div>
+    `}`;
+}
+
 /* ---------- Router ---------- */
 function App() {
   const [page, setPage] = useState(() => (location.hash || "#home").slice(1) || "home");
@@ -589,6 +737,9 @@ function App() {
     case "apn":     content = html`<${APN} />`; break;
     case "wifista": content = html`<${WifiStation} />`; break;
     case "logs":    content = html`<${Logs} />`; break;
+    case "display": content = html`<${Display} />`; break;
+    case "atcon":   content = html`<${ATConsole} />`; break;
+    case "clients": content = html`<${Clients} />`; break;
     default:        content = html`<${Placeholder} id=${page} />`;
   }
 
