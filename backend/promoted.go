@@ -9,12 +9,16 @@ import (
 	"bufio"
 	"encoding/json"
 	"encoding/xml"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/davisv7/orbix/backend/ipcs"
 )
 
 // GET /api/v1/firewall  -- current firewall config.
@@ -132,13 +136,57 @@ func readPortForwardRules() ([]portForwardRule, error) {
 }
 
 // GET /api/v1/apn/profiles -- current APN profile list.
-// Internals: /action/GetProfile (goahead-backed).
+// Native: talks directly to cpe_daemon over /tmp/MY_SOCKET using the
+// wire format RE'd via LD_PRELOAD (see qcmap-bridge/captures/).
+// Falls back to goahead if the direct IPC fails.
 func apnProfilesGet(w http.ResponseWriter, r *http.Request) {
+	ipcsResp, ipcsErr := ipcs.Call(&ipcs.ReqGetProfile, 5*time.Second)
+	if ipcsErr == nil {
+		writeJSON(w, 200, map[string]any{
+			"source":   "ipcs-direct",
+			"rawHex":   fmt.Sprintf("%x", ipcsResp.Payload),
+			"profiles": extractApnProfiles(ipcsResp.Payload),
+			"retcode":  0,
+		})
+		return
+	}
+	// surface the ipcs failure so we can diagnose, then fall through
+	log.Printf("ipcs.Call for GetProfile failed: %v", ipcsErr)
 	var resp any
 	if err := gaCall("/action/GetProfile", nil, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
 	}
 	writeJSON(w, 200, resp)
+}
+
+// extractApnProfiles scrapes printable-ASCII runs out of the IPCS
+// response for the "GetProfile" call. The response is a C struct
+// array we haven't fully decoded yet; profiles are at fixed offsets
+// but the layout changes per firmware. For now, return the big
+// substrings so the UI has something to show.
+func extractApnProfiles(b []byte) []map[string]string {
+	var out []map[string]string
+	var cur []byte
+	strs := []string{}
+	for _, c := range b {
+		if c >= 32 && c < 127 {
+			cur = append(cur, c)
+		} else {
+			if len(cur) >= 4 { strs = append(strs, string(cur)) }
+			cur = cur[:0]
+		}
+	}
+	if len(cur) >= 4 { strs = append(strs, string(cur)) }
+	// Rough pairing: look for uppercase APN-like strings and the
+	// profile name they precede/follow.
+	for i, s := range strs {
+		if (len(s) > 4 && strings.ContainsRune(s, '.')) || strings.HasPrefix(s, "EAAA") {
+			p := map[string]string{"apn": s}
+			if i > 0 && len(strs[i-1]) > 2 { p["profileName"] = strs[i-1] }
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // POST /api/v1/wifi/station/scan -- scan nearby Wi-Fi networks.
