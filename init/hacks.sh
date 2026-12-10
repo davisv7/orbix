@@ -22,6 +22,19 @@ stop_dropbear() {
   rm -f "$HACKS/var/dropbear.pid"
 }
 
+# orbix-schedule -> wifi schedule enforcer
+start_schedule() {
+  [ -f "$HACKS/var/schedule.pid" ] && kill -0 "$(cat $HACKS/var/schedule.pid)" 2>/dev/null && return 0
+  [ -x "$HACKS/bin/orbix-schedule" ] || return 0
+  "$HACKS/bin/orbix-schedule" >>"$HACKS/var/schedule.log" 2>&1 &
+  echo $! > "$HACKS/var/schedule.pid"
+  log "orbix-schedule started pid=$!"
+}
+stop_schedule() {
+  [ -f "$HACKS/var/schedule.pid" ] && kill "$(cat $HACKS/var/schedule.pid)" 2>/dev/null
+  rm -f "$HACKS/var/schedule.pid"
+}
+
 # idled -> screensaver
 start_idled() {
   [ -f "$HACKS/var/idled.pid" ] && kill -0 "$(cat $HACKS/var/idled.pid)" 2>/dev/null && return 0
@@ -188,12 +201,13 @@ case "$1" in
     start_orbix_api
     ensure_adblock_hosts; ensure_dnsmasq_hook
     start_idled
+    start_schedule
     start_wireguard
     ;;
-  stop)    stop_idled; stop_orbix_api; stop_dropbear; stop_wireguard; start_goahead ;;
+  stop)    stop_schedule; stop_idled; stop_orbix_api; stop_dropbear; stop_wireguard; start_goahead ;;
   restart) $0 stop; sleep 1; $0 start ;;
   status)
-    for svc in dropbear idled orbix-api; do
+    for svc in dropbear idled orbix-api schedule; do
       pidf="$HACKS/var/${svc}.pid"
       if [ -f "$pidf" ] && kill -0 "$(cat $pidf)" 2>/dev/null; then
         echo "$svc: running (pid $(cat $pidf))"
