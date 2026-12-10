@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -191,21 +192,51 @@ func dataRoamingSet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"source": "goahead-fallback", "allowed": in.Allowed, "stockResp": resp})
 }
 
-// --- SMS inbox (native AT+CMGL) ---
+// --- SMS inbox (native AT+CMGL / AT+CMGD) ---
 
+// GET  /api/v1/sms/inbox             -> AT+CMGL "ALL"  (list every message incl. status reports)
+// DELETE /api/v1/sms/inbox {index:N} -> AT+CMGD=N      (delete one)
+// DELETE /api/v1/sms/inbox {delflag:"read"|"readsent"|"all"} -> AT+CMGD=0,<n>  (bulk delete)
 func smsInboxHandler(w http.ResponseWriter, r *http.Request) {
-	// Text mode first (works on this modem class).
-	_, _ = atRun("AT+CMGF=1", 2*time.Second)
-	resp, err := atRun(`AT+CMGL="ALL"`, 5*time.Second)
-	if err != nil {
-		writeErr(w, 502, "AT+CMGL: " + err.Error()); return
+	switch r.Method {
+	case "GET":
+		_, _ = atRun("AT+CMGF=1", 2*time.Second)
+		resp, err := atRun(`AT+CMGL="ALL"`, 5*time.Second)
+		if err != nil {
+			writeErr(w, 502, "AT+CMGL: " + err.Error()); return
+		}
+		msgs := parseCMGL(resp)
+		writeJSON(w, 200, map[string]any{
+			"source":   "native-at",
+			"smsList":  msgs,
+			"total":    len(msgs),
+		})
+	case "DELETE":
+		var in struct {
+			Index   int    `json:"index"`
+			Delflag string `json:"delflag"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeErr(w, 400, err.Error()); return
+		}
+		var cmd string
+		switch in.Delflag {
+		case "":
+			if in.Index <= 0 { writeErr(w, 400, "index or delflag required"); return }
+			cmd = fmt.Sprintf("AT+CMGD=%d", in.Index)
+		case "read":     cmd = "AT+CMGD=0,1"
+		case "readsent": cmd = "AT+CMGD=0,2"
+		case "readsentunsent": cmd = "AT+CMGD=0,3"
+		case "all":      cmd = "AT+CMGD=0,4"
+		default:
+			writeErr(w, 400, "delflag must be read|readsent|readsentunsent|all"); return
+		}
+		resp, err := atRun(cmd, 5*time.Second)
+		if err != nil { writeErr(w, 502, "AT+CMGD: "+err.Error()); return }
+		writeJSON(w, 200, map[string]any{"source": "native-at", "cmd": cmd, "response": resp})
+	default:
+		writeErr(w, 405, "method not allowed")
 	}
-	msgs := parseCMGL(resp)
-	writeJSON(w, 200, map[string]any{
-		"source":   "native-at",
-		"smsList":  msgs,
-		"total":    len(msgs),
-	})
 }
 
 type smsMsg struct {
@@ -265,13 +296,14 @@ func splitCSVQuoted(s string) []string {
 	return out
 }
 
-// --- SMS send (POST {to, text}) native AT+CMGS ---
+// --- SMS send (POST {to, text, deliveryReport?}) native AT+CMGS ---
 
 func smsSendHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
 	var in struct {
-		To   string `json:"to"`
-		Text string `json:"text"`
+		To             string `json:"to"`
+		Text           string `json:"text"`
+		DeliveryReport bool   `json:"deliveryReport"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, err.Error()); return
@@ -279,14 +311,50 @@ func smsSendHandler(w http.ResponseWriter, r *http.Request) {
 	if in.To == "" || in.Text == "" {
 		writeErr(w, 400, "to and text are required"); return
 	}
-	// Two-stage AT+CMGS: set text mode, issue CMGS with the recipient,
-	// then write the body followed by Ctrl-Z (0x1a) terminator.
 	_, _ = atRun("AT+CMGF=1", 2*time.Second)
+	// AT+CSMP <fo> byte bit 5 = SRR (status report request). With bit 5 set,
+	// <fo>=0x11=17 (default MTI=01 + SRR bit); cleared, <fo>=0x01=1.
+	// Validity period byte 167 ~= 24h, PID=0, DCS=0 (GSM 7-bit).
+	// AT+CSMP <fo> byte: MTI=01 (bits 0-1), VPF=10 relative (bits 3-4 = 0x10),
+	// SRR status-report-request (bit 5 = 0x20). vp=167 is ~24h. So <fo>=0x11=17
+	// is the default (no SRR); <fo>=0x31=49 adds SRR. <fo>=1 without a VPF
+	// is inconsistent with vp=167 and the modem rejects it with ERROR.
+	fo := 17; if in.DeliveryReport { fo = 49 }
+	_, _ = atRun(fmt.Sprintf("AT+CSMP=%d,167,0,0", fo), 2*time.Second)
 	resp, err := atSendMessage(in.To, in.Text, 10*time.Second)
 	if err != nil {
 		writeErr(w, 502, "CMGS: " + err.Error()); return
 	}
-	writeJSON(w, 200, map[string]any{"source": "native-at", "response": resp})
+	writeJSON(w, 200, map[string]any{"source": "native-at", "response": resp, "deliveryReport": in.DeliveryReport})
+}
+
+// --- SMS status reports toggle (POST {enabled}) ---
+// AT+CNMI=<mode>,<mt>,<bm>,<ds>,<bfr>. ds=1 routes SMS-STATUS-REPORT
+// indications to TE; ds=2 stores them in the reader side's memory.
+// We prefer ds=2 so AT+CMGL "ALL" surfaces them next GET /inbox.
+// AT+CSMP flips the SRR bit on the next AT+CMGS; set here so the
+// behavior persists across orbix-api restarts (modem keeps it).
+func smsStatusReportHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
+	var in struct{ Enabled bool `json:"enabled"` }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, 400, err.Error()); return
+	}
+	// See smsSendHandler for the <fo> encoding. Default (no SRR) is 17;
+	// SRR-on is 49. Also ds=2 routes delivery reports into the message
+	// store so GET /inbox surfaces them via AT+CMGL "ALL".
+	ds, fo := 0, 17
+	if in.Enabled { ds, fo = 2, 49 }
+	cnmi := fmt.Sprintf("AT+CNMI=1,1,0,%d,0", ds)
+	csmp := fmt.Sprintf("AT+CSMP=%d,167,0,0", fo)
+	r1, err := atRun(cnmi, 3*time.Second)
+	if err != nil { writeErr(w, 502, "CNMI: "+err.Error()); return }
+	r2, err := atRun(csmp, 3*time.Second)
+	if err != nil { writeErr(w, 502, "CSMP: "+err.Error()); return }
+	writeJSON(w, 200, map[string]any{
+		"source": "native-at", "enabled": in.Enabled,
+		"cnmi": cnmi, "csmp": csmp, "cnmiResp": r1, "csmpResp": r2,
+	})
 }
 
 // --- USSD dial (native AT+CUSD) ---
@@ -334,6 +402,7 @@ func init() {
 	Register("/api/v1/cellular/data-roaming", dataRoamingSet)
 	Register("/api/v1/sms/inbox",             smsInboxHandler)
 	Register("/api/v1/sms/send",              smsSendHandler)
+	Register("/api/v1/sms/status-report",     smsStatusReportHandler)
 	Register("/api/v1/ussd/dial",             ussdDialHandler)
 	Register("/api/v1/system/reboot",         systemRebootHandler)
 }
