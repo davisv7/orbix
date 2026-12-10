@@ -78,7 +78,7 @@ start_goahead() {
 # orbix-api
 start_orbix_api() {
   [ -f "$HACKS/var/orbix-api.pid" ] && kill -0 "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null && return 0
-  "$HACKS/bin/orbix-api" -addr :8080 -root "$HACKS/web" \
+  "$HACKS/bin/orbix-api" -addr :80 -root "$HACKS/web" \
     >>"$HACKS/var/orbix-api.log" 2>&1 &
   echo $! > "$HACKS/var/orbix-api.pid"
   log "orbix-api started pid=$!"

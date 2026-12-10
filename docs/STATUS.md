@@ -5,7 +5,7 @@
 | Service | Port | Binary | Managed by |
 |---|---|---|---|
 | goahead (stock admin) | 80 | `/usr/bin/goahead` (wrapper) | **disabled** by `hacks.sh stop_goahead`; wrapper swapped to no-op so cpe_daemon's respawn loop exits immediately. Backup at `$HACKS/var/goahead.wrapper.bak`. `hacks.sh stop` restores. |
-| **orbix-api**         | 8080 | `/data/hacks/bin/orbix-api` | `/data/hacks/init/hacks.sh` |
+| **orbix-api**         | 80 | `/data/hacks/bin/orbix-api` | `/data/hacks/init/hacks.sh` (takes :80 once goahead is disabled) |
 | **orbix-schedule**    | -   | `/data/hacks/bin/orbix-schedule` | `/data/hacks/init/hacks.sh` (reads `/data/hacks/etc/wifi-schedule.json` on 1-min ticks; flips `wlan0` via `ip link`) |
 | dropbear (SSH)        | 22 | `/data/hacks/bin/dropbear` | `/data/hacks/init/hacks.sh` |
 | orbic-idled           | -  | `/data/hacks/bin/orbic-idled` | `/data/hacks/init/hacks.sh` |
@@ -13,8 +13,8 @@
 
 ## URLs
 
-- Stock Verizon admin:   `http://192.168.1.1/`  — **down** (goahead disabled)
-- **orbix (new)**:       `http://192.168.1.1:8080/`
+- Stock Verizon admin:   gone — goahead disabled; orbix-api owns `:80` now
+- **orbix (new)**:       `http://192.168.1.1/`
 - SSH:                   `ip netns exec rc400 ssh -i /root/.ssh/rc400l-proxy root@192.168.1.1`
 
 ## Auth

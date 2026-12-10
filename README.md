@@ -10,7 +10,8 @@ and exposes the features Verizon's firmware had buried.
 
 ## What you get
 
-A single Go binary (`orbix-api`) serving a Preact admin UI on port 8080.
+A single Go binary (`orbix-api`) serving a Preact admin UI on port 80
+in place of the stock `goahead`.
 
 **In-kernel WireGuard.** The release tarball ships `wireguard.ko`,
 `udp_tunnel.ko`, and `ip6_udp_tunnel.ko` cross-built for the device's
@@ -42,8 +43,9 @@ Also:
   puck)
 
 The `goahead` stock admin is disabled at boot by swapping its wrapper
-to a no-op, freeing port 80 and a few megabytes of resident memory.
-Nothing in `orbix-api` depends on it once installed.
+to a no-op, freeing port 80 (which `orbix-api` then takes over) and a
+few megabytes of resident memory. Nothing in `orbix-api` depends on it
+once installed.
 
 Full endpoint matrix and what's still partial / unstarted:
 [`docs/STATUS.md`](docs/STATUS.md).
@@ -59,7 +61,7 @@ scp /tmp/orbix.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 'cd /data/hacks && tar xzf /tmp/orbix.tar.gz --strip-components=1 && ./init/hacks.sh start'
 ```
 
-Then open `http://192.168.1.1:8080/`. On a fresh install you'll land
+Then open `http://192.168.1.1/`. On a fresh install you'll land
 in bootstrap mode — `POST /api/v1/tokens` to mint your first bearer
 token, paste it into the UI, done.
 

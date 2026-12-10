@@ -403,7 +403,7 @@ func logReq(next http.Handler) http.Handler {
 /* ---------- main ---------- */
 
 func main() {
-	addr := flag.String("addr", ":8080", "listen address")
+	addr := flag.String("addr", ":80", "listen address")
 	root := flag.String("root", "/opt/orbix/web", "web root (static files)")
 	flag.Parse()
 

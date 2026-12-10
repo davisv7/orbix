@@ -22,8 +22,8 @@ ip netns exec rc400 ssh -i /root/.ssh/rc400l-proxy \
 **curl from host (works even if dropbear is down, as long as the
 network stack is alive):**
 ```
-ip netns exec rc400 curl -s http://192.168.1.1:8080/api/v1/health              # orbix-api
-ip netns exec rc400 curl -s http://192.168.1.1/goform/GetLoginInfo -X POST    # goahead
+ip netns exec rc400 curl -s http://192.168.1.1/api/v1/health                  # orbix-api
+# (goahead is disabled on-device — if you need it back, `hacks.sh stop` restores it on :80)
 ```
 
 **After a USB disconnect / power cycle,** the USB-net interface
