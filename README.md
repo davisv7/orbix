@@ -10,15 +10,28 @@ and exposes the features Verizon's firmware had buried.
 
 ## What you get
 
-A single Go binary (`orbix-api`) serving a Preact admin UI on port 8080
-with:
+A single Go binary (`orbix-api`) serving a Preact admin UI on port 8080.
 
-- All 35 stock-UI endpoints natively reimplemented
-- 14 features Verizon's UI never exposed: USSD dialer, Wi-Fi station
-  mode, APN profile CRUD, manual cell-network selection, WPS PIN
-  control, SIM unlock status, firmware upgrade, WireGuard admin, SMS
-  CRUD, data roaming toggle, privacy toggles (CWMP + OMA-DM), admin
-  username change, factory reset, logout
+**In-kernel WireGuard.** The release tarball ships `wireguard.ko`,
+`udp_tunnel.ko`, and `ip6_udp_tunnel.ko` cross-built for the device's
+Linux 3.18.48 kernel from the CAF msm-3.18 source tree. The admin UI
+manages peers via `wg` + `ip` (also shipped); `hacks.sh start_wireguard`
+loads the modules on boot. Costs ~50 KB resident vs ~15 MB for the
+userspace alternatives, which on a 97 MB-usable device is real.
+
+**35 stock endpoints ported** off `goahead` via a mix of direct IPC
+to `cpe_daemon` (`/tmp/MY_SOCKET`), native AT commands on `/dev/smd7`,
+and direct XML / config-file reads.
+
+**14 features Verizon's UI never exposed:** USSD dialer, Wi-Fi station
+mode (use someone else's Wi-Fi as the WAN uplink), APN profile CRUD,
+manual cell-network selection, WPS PIN control, SIM unlock status,
+firmware upgrade, WireGuard admin, SMS CRUD (send + inbox + delete +
+delivery-report toggle), data roaming toggle, privacy toggles (CWMP +
+OMA-DM), admin username change, factory reset, logout.
+
+Also:
+
 - Bearer-token auth with bootstrap mode (first install = anonymous
   until a token is minted)
 - `orbix-schedule` companion daemon that enforces a Wi-Fi schedule
