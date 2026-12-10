@@ -164,6 +164,28 @@ func DecodeInternetMode(payload []byte) map[string]any {
 	return map[string]any{"retcode": 0, "mode": uint32At(payload, 12)}
 }
 
+// DecodeWifiWpsGet: 4-byte response. The returned u32 at +0 is the WPS
+// enabled flag (1 = on, 0 = off), confirmed against goahead's JSON for
+// the same call which returned {"status": 1, "retcode": 0}.
+func DecodeWifiWpsGet(payload []byte) map[string]any {
+	out := map[string]any{"retcode": 0, "status": uint32(0)}
+	if len(payload) >= 4 { out["status"] = uint32At(payload, 0) }
+	return out
+}
+
+// DecodeWifiWpsPin: 9-byte response for GeneratePin / DefaultPin. We
+// haven't RE'd the full layout, but the PIN is ASCII-numeric and the
+// response is small; scan for a digit run.
+func DecodeWifiWpsPin(payload []byte) map[string]any {
+	out := map[string]any{"retcode": 0}
+	var digits []byte
+	for _, b := range payload {
+		if b >= '0' && b <= '9' { digits = append(digits, b) }
+	}
+	if len(digits) >= 4 { out["pin"] = string(digits) }
+	return out
+}
+
 // DecodeWifiStationScan: 884-byte response for /action/WifiStationScan.
 // Only two facts are pinned from the one available capture (1 AP in
 // range, shim capped at 128 bytes so most of the payload is invisible):

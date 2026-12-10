@@ -172,6 +172,17 @@ var (
 	ReqGetDialStatus           = Request{DstTask: 4, MsgID: 0x5,    RespLen: 0x4}
 	ReqGetInternetMode         = Request{DstTask: 2, MsgID: 0x1775, RespLen: 0x190}
 	ReqGetWirelessNetworkInfo  = Request{DstTask: 3, MsgID: 0x20,   RespLen: 0x11c}
+	// WPS + SIM unlock + WiFi station mode (RE'd via LD_PRELOAD trace).
+	// These are the Get-style shapes captured; the Set-style request
+	// layout for UnlockSimlock and WifiStationConnect couldn't be
+	// captured because goahead rejected our dummy inputs with retcode
+	// 101 before actually calling cpe_daemon.
+	ReqWifiWpsGet              = Request{DstTask: 5, MsgID: 0xf,    RespLen: 0x4}
+	ReqWifiWpsGeneratePin      = Request{DstTask: 5, MsgID: 0x10,   RespLen: 0x9}
+	ReqWifiWpsDefaultPin       = Request{DstTask: 5, MsgID: 0x11,   RespLen: 0x9}
+	ReqUnlockSimlockProbe      = Request{DstTask: 3, MsgID: 0x62,   RespLen: 0x8}
+	ReqWifiStationConnectedInfo = Request{DstTask: 5, MsgID: 0x17,  RespLen: 0xfc}
+	ReqWifiStationDisconnect   = Request{DstTask: 5, MsgID: 0x16,   RespLen: 0}
 )
 
 // SetDataRoaming is a Set request: payload is the 4-byte allowed flag.
