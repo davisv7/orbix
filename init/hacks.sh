@@ -34,6 +34,34 @@ stop_idled() {
   rm -f "$HACKS/var/idled.pid"
 }
 
+# goahead: stock web admin at :80. All 13 formerly-goahead-backed endpoints
+# are native in orbix-api; the stock daemon is dead weight. cpe_daemon
+# supervises /usr/bin/goahead (already a shell wrapper from the LD_PRELOAD
+# tracing scheme), so a plain kill respawns. Swap the wrapper to a no-op
+# and the respawn loop winds down on its own.
+GOAHEAD_WRAPPER=/usr/bin/goahead
+GOAHEAD_NOOP_MARKER="# noop-goahead (orbix hacks)"
+stop_goahead() {
+  if ! grep -qF "$GOAHEAD_NOOP_MARKER" "$GOAHEAD_WRAPPER" 2>/dev/null; then
+    cp "$GOAHEAD_WRAPPER" "$HACKS/var/goahead.wrapper.bak" 2>/dev/null
+    cat > "$GOAHEAD_WRAPPER" <<EOS
+#!/bin/sh
+$GOAHEAD_NOOP_MARKER
+exit 0
+EOS
+    chmod +x "$GOAHEAD_WRAPPER"
+    log "goahead wrapper swapped to no-op (backup at var/goahead.wrapper.bak)"
+  fi
+  pkill -9 goahead 2>/dev/null
+}
+start_goahead() {
+  if [ -f "$HACKS/var/goahead.wrapper.bak" ]; then
+    cp "$HACKS/var/goahead.wrapper.bak" "$GOAHEAD_WRAPPER"
+    chmod +x "$GOAHEAD_WRAPPER"
+    log "goahead wrapper restored from backup"
+  fi
+}
+
 # orbix-api
 start_orbix_api() {
   [ -f "$HACKS/var/orbix-api.pid" ] && kill -0 "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null && return 0
@@ -155,13 +183,14 @@ adblock_reload() {
 
 case "$1" in
   start|"")
+    stop_goahead
     start_dropbear
     start_orbix_api
     ensure_adblock_hosts; ensure_dnsmasq_hook
     start_idled
     start_wireguard
     ;;
-  stop)    stop_idled; stop_orbix_api; stop_dropbear; stop_wireguard ;;
+  stop)    stop_idled; stop_orbix_api; stop_dropbear; stop_wireguard; start_goahead ;;
   restart) $0 stop; sleep 1; $0 start ;;
   status)
     for svc in dropbear idled orbix-api; do
@@ -172,6 +201,13 @@ case "$1" in
         echo "$svc: stopped"
       fi
     done
+    if grep -qF "$GOAHEAD_NOOP_MARKER" "$GOAHEAD_WRAPPER" 2>/dev/null; then
+      echo "goahead: disabled (wrapper is noop)"
+    elif pidof goahead >/dev/null 2>&1; then
+      echo "goahead: running (pid $(pidof goahead))"
+    else
+      echo "goahead: stopped (wrapper unmodified)"
+    fi
     if grep -qF "$MARKER" "$DNSMASQ_CONF" 2>/dev/null; then
       lines=$(grep -cvE '^(#|$)' "$ADBLOCK_HOSTS" 2>/dev/null)
       echo "adblock: hooked, ${lines:-0} active entries"

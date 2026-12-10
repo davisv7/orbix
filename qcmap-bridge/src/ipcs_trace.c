@@ -34,7 +34,10 @@ static void log_line(const char *prefix, int fd, const void *buf, long n) {
     if (v == 0) num[ti++] = '0'; else { while (v) { num[ti++] = '0' + (v%10); v/=10; } }
     while (ti) line[li++] = num[--ti];
     line[li++] = ' ';
-    long cap = n > 512 ? 512 : n;
+    // 1024 covers every currently-RE-captured endpoint (biggest is
+    // WifiStationScan at n=928). Line buffer is 2048 and the li>1800
+    // mid-line flush below keeps us from overrunning it.
+    long cap = n > 1024 ? 1024 : n;
     const unsigned char *b = (const unsigned char*)buf;
     // write hex directly to fd in chunks to avoid line-buffer size limits
     for (long i = 0; i < cap; i++) {

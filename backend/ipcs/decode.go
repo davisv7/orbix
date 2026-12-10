@@ -160,6 +160,67 @@ func DecodeInternetMode(payload []byte) map[string]any {
 	return map[string]any{"retcode": 0, "mode": uint32At(payload, 12)}
 }
 
+// DecodeWifiStationScan: 884-byte response for /action/WifiStationScan.
+// Only two facts are pinned from the one available capture (1 AP in
+// range, shim capped at 128 bytes so most of the payload is invisible):
+//
+//   [+0..+4) scanCount (u32)
+//   first entry's SSID starts at +76, null-terminated
+//
+// Entry stride and the position of the 2..N'th entry are unknown. A
+// previous attempt hard-coded a 7-slot x 116-byte layout from divisor
+// math; that was a guess — real WiFi scans routinely return more than
+// 7 neighbors. Reverted to extracting only the first visible SSID
+// until a multi-AP capture (with the 1024-byte shim) lands.
+//
+// What a multi-AP capture unblocks:
+//   - real entry stride (count distance between two SSIDs in the hex)
+//   - BSSID / security / channel / RSSI field offsets within an entry
+//   - whether scanCount means "slots used" or "max slots"
+func DecodeWifiStationScan(payload []byte) map[string]any {
+	out := map[string]any{"retcode": 0, "scanCount": uint32(0), "stations": []map[string]any{}}
+	if len(payload) < 4 { return out }
+	out["scanCount"] = uint32At(payload, 0)
+	const firstSSIDOff = 76
+	if firstSSIDOff+32 <= len(payload) {
+		if ssid := readCString(payload[firstSSIDOff : firstSSIDOff+32]); ssid != "" {
+			out["stations"] = []map[string]any{{"ssid": ssid}}
+		}
+	}
+	return out
+}
+
+// DecodeWifiStationInfo: 560-byte response for /action/GetWifiStationInfo.
+// Our only capture was taken while the station wasn't associated, so
+// the payload was all zero past the task header -- no offsets pinnable.
+// We return connected=false whenever the first 32 bytes are zero and
+// fall back to raw strings otherwise. Finish this when we have a
+// capture of a station in the associated state.
+func DecodeWifiStationInfo(payload []byte) map[string]any {
+	out := map[string]any{"retcode": 0, "connected": false}
+	if len(payload) < 32 { return out }
+	allZero := true
+	for _, b := range payload[:32] { if b != 0 { allZero = false; break } }
+	if allZero { return out }
+	out["connected"] = true
+	return out
+}
+
+// DecodeWirelessNetworkInfo: 284-byte response.
+// NetworkType at +4 confirmed by capture (value 4 = LTE, matches the
+// InternetMode reading on the same device). VoLTE + NetworkDetail
+// offsets lie past the LD_PRELOAD trace's 128-byte display cutoff —
+// grab a fresh capture with a bigger hex-print buffer, then pin them
+// here. Until then they return 0, matching the field defaults the UI
+// already handles.
+func DecodeWirelessNetworkInfo(payload []byte) map[string]any {
+	out := map[string]any{"retcode": 0, "networkType": uint32(0), "volteStatus": uint32(0), "networkDetailType": uint32(0)}
+	if len(payload) >= 8 {
+		out["networkType"] = uint32At(payload, 4)
+	}
+	return out
+}
+
 // Avoid unused-import warning.
 var _ = bytes.IndexByte
 

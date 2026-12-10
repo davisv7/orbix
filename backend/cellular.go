@@ -143,6 +143,12 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 		dec := ipcs.DecodeInternetMode(ir.Payload)
 		if v, _ := dec["mode"].(uint32); v > 0 { ci.InternetMode = int(v) }
 	}
+	if ir, err := ipcs.Call(&ipcs.ReqGetWirelessNetworkInfo, 3*time.Second); err == nil {
+		dec := ipcs.DecodeWirelessNetworkInfo(ir.Payload)
+		if v, _ := dec["networkType"].(uint32);       v > 0 { ci.NetworkType   = int(v) }
+		if v, _ := dec["volteStatus"].(uint32);       v > 0 { ci.VolteStatus   = int(v) }
+		if v, _ := dec["networkDetailType"].(uint32); v > 0 { ci.NetworkDetail = int(v) }
+	}
 	// Data roaming + data enabled flags: direct IPC.
 	if ir, err := ipcs.Call(&ipcs.ReqGetMobileConnInfo, 5*time.Second); err == nil {
 		dec := ipcs.DecodeMobileConnectionInfo(ir.Payload)

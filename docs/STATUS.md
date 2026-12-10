@@ -4,7 +4,7 @@
 
 | Service | Port | Binary | Managed by |
 |---|---|---|---|
-| goahead (stock admin) | 80 | `/usr/bin/goahead` | stock init (survives until feature parity) |
+| goahead (stock admin) | 80 | `/usr/bin/goahead` (wrapper) | **disabled** by `hacks.sh stop_goahead`; wrapper swapped to no-op so cpe_daemon's respawn loop exits immediately. Backup at `$HACKS/var/goahead.wrapper.bak`. `hacks.sh stop` restores. |
 | **orbix-api**         | 8080 | `/data/hacks/bin/orbix-api` | `/data/hacks/init/hacks.sh` |
 | dropbear (SSH)        | 22 | `/data/hacks/bin/dropbear` | `/data/hacks/init/hacks.sh` |
 | orbic-idled           | -  | `/data/hacks/bin/orbic-idled` | `/data/hacks/init/hacks.sh` |
@@ -12,7 +12,7 @@
 
 ## URLs
 
-- Stock Verizon admin:   `http://192.168.1.1/`
+- Stock Verizon admin:   `http://192.168.1.1/`  — **down** (goahead disabled)
 - **orbix (new)**:       `http://192.168.1.1:8080/`
 - SSH:                   `ip netns exec rc400 ssh -i /root/.ssh/rc400l-proxy root@192.168.1.1`
 
@@ -36,37 +36,43 @@
 | GET /api/v1/config/backup     | JSON export of our own settings |
 | POST /api/v1/config/restore   | JSON import |
 | POST /api/v1/at/exec          | /dev/smd7 write+read (response capture imperfect) |
+| POST /api/v1/admin/password   | rewrites the user line in `/usrdata/data/usr/goahead/auth.txt` with md5(new) |
+| GET+POST /api/v1/privacy/carrier-mgmt | reads/writes `/etc/xml/tr069/tr069.xml` + `/etc/xml/omadm/oma_dm_profile_list.xml` |
+| GET+POST+DELETE /api/v1/wireguard/peers | wg-quick-style config at `/data/hacks/etc/wg/wg0.conf` + `wg set` via `/data/hacks/bin/wg` |
+| GET /api/v1/wireguard/genkey  | shell out to `wg genkey` / `wg pubkey` |
 
-### Goahead-backed (orbix-api calls localhost:80 internally)
+### Ported off goahead (direct IPC to cpe_daemon or native AT)
 
-| Endpoint | Calls stock | Native? |
+| Endpoint | Stock equivalent | Native path |
 |---|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **yes (hybrid)** — AT for SIM/signal/operator/roaming; **ipcs-direct** for DialStatus, InternetMode, PinTimes, PukTimes, dataEnabled, dataRoamingAllowed. No goahead in the hot path; VoLTE and NetworkType remain 0 (not yet decoded) |
-| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | **yes** — ipcs-direct (dstTask=4 msgId=0x9 + u32 allowed payload) |
-| GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **yes** — native AT+CMGL (text mode) |
-| POST /api/v1/sms/send                 | SendSmsMessage | **yes** — native two-stage AT+CMGS |
-| POST /api/v1/ussd/dial                | UssdOrigReq | **yes** — native AT+CUSD |
-| POST /api/v1/system/reboot            | reboot | **yes** — exec /sbin/reboot |
-| GET /api/v1/firewall                  | GetFirewallCfg | **yes** — reads /data/mobileap_firewall.xml |
-| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) | **yes** — parses `iptables -t nat -S PREROUTING_PORTFORWARDING` |
-| GET /api/v1/apn/profiles              | GetProfile | **yes** — ipcs-direct (dstTask=4 msgId=0 respLen=0xb48), extracts "Verizon" + APN strings from binary response |
-| POST /api/v1/wifi/station/scan        | WifiStationScan | **yes** — ipcs-direct (dstTask=5 msgId=0x14), response is raw hex until fields are decoded |
-| GET /api/v1/wifi/station/info         | GetWifiStationInfo | **yes** — ipcs-direct (dstTask=2 msgId=0x1791), raw hex |
-| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | no — SET path still needs the request-payload shape captured |
-| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | **partial** — ipcs-direct GetWirelessInfo (dstTask=5 msgId=0x64) returns SSIDs + plaintext keys inline; goahead fallback remains for the formatted JSON until response parser lands |
-| POST /api/v1/admin/password           | ModifyPassword | no — update /etc/shadow or local creds file TODO |
-| GET+POST /api/v1/privacy/carrier-mgmt | GetCWMPInfo + GetOmadmServerIp (+ Set) | no — config file port TODO |
-| /api/v1/raw/{action|goform}/<name>    | generic passthrough to any of the 164 stock endpoints | n/a — escape hatch, keep |
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **AT** for SIM/signal/operator/roaming; **ipcs-direct** for DialStatus, InternetMode, PinTimes, PukTimes, dataEnabled, dataRoamingAllowed. VoLTE + NetworkType u32s not yet decoded (return 0). |
+| POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | **ipcs-direct** (dstTask=4 msgId=0x9 + u32 allowed payload) |
+| GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **native AT+CMGL** (text mode) |
+| POST /api/v1/sms/send                 | SendSmsMessage | **native two-stage AT+CMGS** |
+| POST /api/v1/ussd/dial                | UssdOrigReq | **native AT+CUSD** |
+| POST /api/v1/system/reboot            | reboot | **exec /sbin/reboot** |
+| GET /api/v1/firewall                  | GetFirewallCfg | **reads /data/mobileap_firewall.xml** |
+| GET /api/v1/firewall/portforward      | GetPortFwdCfg (with fallback aliases) | **parses `iptables -t nat -S PREROUTING_PORTFORWARDING`** |
+| GET /api/v1/apn/profiles              | GetProfile | **ipcs-direct** (dstTask=4 msgId=0 respLen=0xb48), extracts "Verizon" + APN strings from binary response |
+| POST /api/v1/wifi/station/scan        | WifiStationScan | **ipcs-direct** (dstTask=5 msgId=0x14), response is raw hex until fields are decoded |
+| GET /api/v1/wifi/station/info         | GetWifiStationInfo | **ipcs-direct** (dstTask=2 msgId=0x1791), raw hex |
+| POST /api/v1/wifi/ssids/set           | SetWirelessInfo (securitykey re-encoded server-side) | **ipcs-direct** (dstTask=5 msgId=0x66, 348-byte payload, asymmetric slot-0/slot-1 offsets — see da963c8) |
+| GET /api/v1/wifi/ssids/full           | GetWirelessInfo + decrypt (RefreshPriKey + DecodePassword) | **ipcs-direct** GetWirelessInfo (dstTask=5 msgId=0x64) returns SSIDs + plaintext keys inline |
+
+**Escape hatch:** `/api/v1/raw/{action|goform}/<name>` — generic passthrough to any of the 164 stock endpoints. Now **dead** since goahead is disabled; left in place as a nostalgia/debug shim if goahead is manually restored.
+
+Each native handler above keeps a `gaCall` fallback for safety, but with goahead disabled those fallbacks will always fail. If a native path regresses, re-enable goahead via `hacks.sh stop; hacks.sh start_goahead` (restores the wrapper from backup).
 
 ## Frontend pages
 
-Wired with real data: Home, Signal/Cellular, Wireless (read), Display +
+Wired with real data: Home, Signal/Cellular, Wireless (read + edit), Display +
 screensaver, Connected clients, DNS adblock, Firewall, Port forwarding,
 Wi-Fi client mode, APN profiles, SMS, USSD, AT console, Logs, Wi-Fi schedule,
-Privacy, API tokens, Backup/restore, System admin.
+Privacy, API tokens, Backup/restore, System admin, WireGuard admin.
 
 Still placeholder:
-WireGuard, Firmware upgrade, (full WiFi edit form).
+Firmware upgrade; full WiFi edit form may need a touch-up — the native
+`SetWirelessInfo` (da963c8) hasn't been live-tested through the UI.
 
 ## Hidden features surfaced
 
@@ -74,44 +80,33 @@ WireGuard, Firmware upgrade, (full WiFi edit form).
 - Wi-Fi client (station) mode ✓
 - Full SMS write (send; delete + status reports TODO)
 - Custom APN profiles (list; CRUD TODO)
+- Privacy toggles (CWMP + OMA-DM) ✓
+- Data roaming toggle ✓
+- WireGuard admin ✓
 - Manual cell-network selection: stock endpoint exists, UI TODO
-- SIP accounts: stock endpoint exists, UI TODO
+- SIP accounts: stock endpoint exists, deferred (no `/dev/snd` — media can't negotiate)
 - SIM unlock submission: stock endpoint exists, UI TODO
-- Privacy toggles (CWMP + OMA-DM): ✓
 - WPS PIN control: stock endpoint exists, UI TODO
-- Data roaming toggle: stock endpoint exists, UI TODO
 - Admin username change: stock endpoint exists, UI TODO
 - Config change audit log: stock endpoint exists, UI TODO
+- Wi-Fi schedule enforcement daemon: config at `/data/hacks/etc/wifi-schedule.json`, no daemon reads it yet
 
-## What swap-out to :80 still needs
+## Remaining decode work
 
-Before killing goahead:
-- Remaining goahead-backed endpoints ported — see table above for the
-  five or six still in the "no" column; all require QCMAP IPC with
-  bigger struct arguments (qcmap_msgr_wlan_mode_enum_v01,
-  qcmap_msgr_access_profile_v01, qcmap_msgr_station_mode_config_v01,
-  qcmap_msgr_guest_profile_config_v01). Signatures are visible in
-  nm | c++filt; struct layouts need to be RE'd from the binary (not
-  recoverable from public sources -- see qcmap-bridge/README.md).
-- Static assets moved off goahead's /var/www/
-- Login / auth model in orbix-api (bearer tokens — done)
-- OR: keep orbix-api on :8080 and just add an nginx-ish :80 shim that
-  redirects to :8080. Decide when porting is closer to done.
+- `VoLTE` + `NetworkType` u32s in `cellular/info` — `GetWirelessNetworkInfo`
+  already called, offsets just not wired into the decode path yet.
+- `WifiStationInfo` / `WifiStationScan` — raw hex blobs; field offsets not
+  pinned down.
 
 ## qcmap_bridge helper
 
-Cross-compiled ARMv7 C++ binary at `/data/hacks/bin/qcmap_bridge`. Links
-against the device's own `/usr/lib/libqcmap_client.so.1` (which hosts
-the `QCMAP_Client` class) and talks to the running
-`QCMAP_ConnectionManager` over QMI via qmuxd. Method signatures were
-reconstructed from `nm -D | c++filt` on the stock binary; see
-`qcmap-bridge/src/qcmap_min.h` for the hand-rolled header. Caveats:
-- `~QCMAP_Client()` segfaults on this firmware (our reconstructed
-  layout likely misses an internal field it tries to free); we call
-  `_exit()` after each command instead of letting dtors run.
-- Build pins `__libc_start_main` to GLIBC_2.4 via a .symver shim so
-  the binary matches the device's glibc 2.22 ABI.
-- Rerun `qcmap-bridge/bootstrap-sysroot.sh` after any firmware update.
+Cross-compiled ARMv7 C++ binary at `/data/hacks/bin/qcmap_bridge`. **Dead end
+— do not re-pursue.** Builds + loads but `qmi_client_get_service_list`
+returns 0 for QCMAP_MSGR on this firmware. `backend/ipcs` (direct
+`/tmp/MY_SOCKET` writes) supersedes this entire path and is what every
+native handler uses today. Source retained in `qcmap-bridge/` as reference
+for the LD_PRELOAD ipcs-trace shim, which was how the wire protocol was
+reverse-engineered.
 
 ## Known cosmetic issues
 

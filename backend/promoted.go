@@ -186,11 +186,11 @@ func extractApnProfiles(b []byte) []map[string]string {
 func wifiStationScan(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
 	if ir, err := ipcs.Call(&ipcs.ReqWifiStationScan, 10*time.Second); err == nil {
-		writeJSON(w, 200, map[string]any{
-			"source":  "ipcs-direct",
-			"rawHex":  fmt.Sprintf("%x", ir.Payload),
-			"strings": extractAsciiRuns(ir.Payload, 4),
-		})
+		dec := ipcs.DecodeWifiStationScan(ir.Payload)
+		dec["source"] = "ipcs-direct"
+		dec["rawHex"] = fmt.Sprintf("%x", ir.Payload)
+		dec["strings"] = extractAsciiRuns(ir.Payload, 4)
+		writeJSON(w, 200, dec)
 		return
 	} else { log.Printf("ipcs WifiStationScan failed: %v", err) }
 	var resp any
@@ -203,11 +203,11 @@ func wifiStationScan(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/wifi/station/info -- current Wi-Fi client (station) status.
 func wifiStationInfo(w http.ResponseWriter, r *http.Request) {
 	if ir, err := ipcs.Call(&ipcs.ReqGetWifiStationInfo, 5*time.Second); err == nil {
-		writeJSON(w, 200, map[string]any{
-			"source":  "ipcs-direct",
-			"rawHex":  fmt.Sprintf("%x", ir.Payload),
-			"strings": extractAsciiRuns(ir.Payload, 4),
-		})
+		dec := ipcs.DecodeWifiStationInfo(ir.Payload)
+		dec["source"] = "ipcs-direct"
+		dec["rawHex"] = fmt.Sprintf("%x", ir.Payload)
+		dec["strings"] = extractAsciiRuns(ir.Payload, 4)
+		writeJSON(w, 200, dec)
 		return
 	} else { log.Printf("ipcs GetWifiStationInfo failed: %v", err) }
 	var resp any
