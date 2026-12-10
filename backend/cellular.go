@@ -25,13 +25,18 @@ var (
 
 func getGoahead() (*goahead.Client, error) {
 	gaOnce.Do(func() {
-		// password from /data/hacks/etc/admin-password, chmod 600
 		b, err := os.ReadFile("/data/hacks/etc/admin-password")
 		if err != nil {
 			gaErr = err; return
 		}
 		pw := strings.TrimRight(string(b), "\n")
-		gaClient, gaErr = goahead.New("http://127.0.0.1", "admin", pw)
+		// If an admin-username was ever rewritten via /api/v1/admin/username,
+		// its plaintext is cached alongside. Falls back to "admin".
+		user := "admin"
+		if ub, err := os.ReadFile("/data/hacks/etc/admin-username"); err == nil {
+			if s := strings.TrimRight(string(ub), "\n"); s != "" { user = s }
+		}
+		gaClient, gaErr = goahead.New("http://127.0.0.1", user, pw)
 	})
 	return gaClient, gaErr
 }

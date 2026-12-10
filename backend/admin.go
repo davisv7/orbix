@@ -233,8 +233,63 @@ func privacyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// POST /api/v1/admin/username  {new}
+// Native: rewrite the name= field on the manager user line in auth.txt.
+// The stock firmware stores name as md5(plaintext) to match goahead's
+// login dance (login POSTs md5(username) alongside password_encode'd
+// password), so we hash on the way in. Caches the new plaintext at
+// /data/hacks/etc/admin-username for orbix-api's internal goahead
+// client to re-login with.
+func adminUsernameHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
+	var in struct{ New string }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil { writeErr(w, 400, err.Error()); return }
+	if in.New == "" { writeErr(w, 400, "new username required"); return }
+
+	if err := rewriteGoaheadAuthUsername(in.New); err != nil {
+		writeErr(w, 500, err.Error()); return
+	}
+	_ = osWriteFile600(adminUsernameFilePath, []byte(in.New))
+	gaOnce = sync.Once{}
+
+	writeJSON(w, 200, map[string]any{
+		"source":  "native-file",
+		"updated": "/usrdata/data/usr/goahead/auth.txt",
+	})
+}
+
+func rewriteGoaheadAuthUsername(newPlaintext string) error {
+	b, err := os.ReadFile(goaheadAuthFile)
+	if err != nil { return fmt.Errorf("read auth.txt: %w", err) }
+
+	sum := md5.Sum([]byte(newPlaintext))
+	newHash := hex.EncodeToString(sum[:])
+
+	changed := false
+	lines := strings.Split(string(b), "\n")
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "#") { continue }
+		if !strings.HasPrefix(t, "user ") { continue }
+		parts := strings.Fields(ln)
+		for j, p := range parts {
+			if strings.HasPrefix(p, "name=") {
+				parts[j] = "name=" + newHash
+				changed = true
+			}
+		}
+		lines[i] = strings.Join(parts, " ")
+	}
+	if !changed { return fmt.Errorf("no user line with name= found in %s", goaheadAuthFile) }
+
+	tmp := goaheadAuthFile + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")), 0600); err != nil { return err }
+	return os.Rename(tmp, goaheadAuthFile)
+}
+
 // Shared helpers / vars
 const adminPasswordFilePath = "/data/hacks/etc/admin-password"
+const adminUsernameFilePath = "/data/hacks/etc/admin-username"
 
 // osWriteFile600 writes data atomically with 0600 perms via a tmpfile.
 func osWriteFile600(path string, data []byte) error {
@@ -245,5 +300,6 @@ func osWriteFile600(path string, data []byte) error {
 
 func init() {
 	Register("/api/v1/admin/password",       adminPasswordHandler)
+	Register("/api/v1/admin/username",       adminUsernameHandler)
 	Register("/api/v1/privacy/carrier-mgmt", privacyHandler)
 }
