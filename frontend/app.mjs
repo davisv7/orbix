@@ -81,6 +81,12 @@ const NAV = [
 /* ---------- Chrome ---------- */
 function Topbar({ info, health, stats }) {
   const batt = stats?.battery;
+  const doLogout = async () => {
+    if (!confirm("Log out of this orbix session?")) return;
+    try { await j("/api/v1/auth/logout", { method: "POST" }); } catch {}
+    setStoredToken("");
+    location.reload();
+  };
   return html`
     <div class="topbar">
       <span class="logo">orbix</span>
@@ -90,6 +96,7 @@ function Topbar({ info, health, stats }) {
         <span class="chip">MEM<b>${stats ? fmtBytes(stats.memTotalKB - stats.memAvailKB) + "/" + fmtBytes(stats.memTotalKB) : "—"}</b></span>
         <span class="chip">BATT<b>${batt ? batt.levelPct + "%" : "—"}</b></span>
         <span class="chip">API<b>${health?.uptime ?? "—"}</b></span>
+        ${getStoredToken() ? html`<a class="chip" href="#" onClick=${e => { e.preventDefault(); doLogout(); }}>LOGOUT</a>` : null}
       </div>
     </div>`;
 }
