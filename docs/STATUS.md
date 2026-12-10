@@ -115,6 +115,8 @@ Unstarted:
 - Cell-tower band lock
 - Config change audit log (`GetConfigLogs` wrapper)
 - `WifiWpsSet` (actually configure WPS, beyond read/PIN rotate)
+- 4 simultaneous SSIDs — hardware supports it, firmware configured for 2 but only `wlan0` has hostapd bound. Needs: figure out why QCMAP doesn't bring `wlan1` up (likely a conf condition or missing hostapd template), and whether the QCA driver caps VAPs per radio on this chipset. Driver + QCMAP dig, not an XML flag flip.
+- SIP user-agent — Qualcomm reference stack has the admin surface (9 goahead actions + blank `/etc/xml/voice/voice_sip_cfg.xml`) but Verizon shipped no SIP stack. No `/dev/snd` on this puck, so baresip/pjsua would register but can't negotiate media. Paths: modem-VoLTE AT bridge (RTP pumping, weeks of work) OR add a USB audio dongle.
 - Language preference (deprioritized)
 
 ## Hidden features surfaced
@@ -133,7 +135,7 @@ Unstarted:
 - Admin username change ✓
 - Factory reset (QCMAP_CLI wrapper) ✓
 - Logout ✓
-- SIP accounts — **deferred**: no `/dev/snd` on this puck
+- SIP accounts — admin surface exists but no stack; real work is either a modem-VoLTE AT bridge or adding a USB audio dongle
 - Config change audit log — endpoint exists on-device, not ported
 
 ## Remaining decode work
@@ -158,17 +160,6 @@ returns 0 for QCMAP_MSGR on this firmware. `backend/ipcs` (direct
 native handler uses today. Source retained in `qcmap-bridge/` as reference
 for the LD_PRELOAD ipcs-trace shim, which was how the wire protocol was
 reverse-engineered.
-
-## Deferred research projects
-
-- **4 simultaneous SSIDs** — hardware supports it, firmware configured
-  for 2 but only 1 hostapd is bound (`wlan1` is configured but has no
-  hostapd attached). Enabling guest APs needs discovering why QCMAP
-  didn't bring wlan1 up + whether the QCA driver allows more VAPs per
-  radio. Not an XML flag flip.
-- **SIP user-agent** — no `/dev/snd` on this puck; baresip/pjsua would
-  register but can't negotiate media. Only tractable path is a
-  modem-VoLTE AT bridge (weeks of work) or a USB audio dongle.
 
 ## Known cosmetic issues
 
