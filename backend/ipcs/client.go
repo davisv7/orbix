@@ -145,6 +145,53 @@ func SetDataRoaming(allowed bool) *Request {
 	return &Request{DstTask: 4, MsgID: 0x9, RespLen: 0, Payload: payload}
 }
 
+// WifiSSID is one user-facing WiFi slot in a SetWirelessInfo call.
+// Zero fields mean "leave at default" (e.g. securitymode=0 is treated
+// as "unchanged" and maps to WPA2 by cpe_daemon's own default).
+type WifiSSID struct {
+	SSID         string
+	SecurityKey  string
+	SecurityMode uint32
+	Mode         uint32
+	Broadcast    uint32
+	Sleeptime    uint32
+	MaxUser      uint32
+}
+
+// SetWirelessInfo builds the 304-byte SetWirelessInfo payload (two
+// SSID slots on this firmware) and returns the request ready to send.
+// Observed slot layouts aren't symmetric: slot 0 is 152 bytes and
+// its u32 fields start at relative +112; slot 1 is 144 bytes with
+// u32 fields starting at relative +116. Both slots have ssid at +0
+// and plaintext key at +40.
+func SetWirelessInfo(slots [2]WifiSSID) *Request {
+	payload := make([]byte, 304)
+	// 8-byte payload header: [0..4) retcode-ish, [4..8) slot count = 1
+	// (not 2; cpe_daemon echoes this but doesn't enforce)
+	binary.LittleEndian.PutUint32(payload[4:8], 1)
+	// Slot 0 at payload offset 8.
+	writeSlot(payload, 8, slots[0], 112)
+	// Slot 1 at payload offset 160, fields +4 bytes further in.
+	writeSlot(payload, 160, slots[1], 116)
+	return &Request{DstTask: 5, MsgID: 0x66, RespLen: 0x130, Payload: payload}
+}
+
+func writeSlot(payload []byte, base int, s WifiSSID, fieldsOff int) {
+	copyCString(payload[base:base+32], s.SSID)
+	copyCString(payload[base+40:base+72], s.SecurityKey)
+	binary.LittleEndian.PutUint32(payload[base+fieldsOff:],    s.SecurityMode)
+	binary.LittleEndian.PutUint32(payload[base+fieldsOff+4:],  s.Mode)
+	binary.LittleEndian.PutUint32(payload[base+fieldsOff+16:], s.Broadcast)
+	binary.LittleEndian.PutUint32(payload[base+fieldsOff+20:], s.Sleeptime)
+	binary.LittleEndian.PutUint32(payload[base+fieldsOff+24:], s.MaxUser)
+}
+
+func copyCString(dst []byte, src string) {
+	n := len(src); if n >= len(dst) { n = len(dst) - 1 }
+	copy(dst, src[:n])
+	dst[n] = 0
+}
+
 // ErrNotImplemented is returned for IPC methods whose request shape
 // hasn't been captured yet.
 var ErrNotImplemented = errors.New("ipcs: request shape not captured")

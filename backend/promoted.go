@@ -305,9 +305,31 @@ func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, err.Error()); return
 	}
+
+	// Native ipcs path is experimental for SET: payload structure is
+	// captured (see qcmap-bridge/captures/wifi-set-full.txt), but
+	// slot 0 vs slot 1 routing isn't fully figured out -- a naive
+	// write overwrites band 0 with band 1's data. Falling back to
+	// goahead (which handles the band dispatch correctly) until
+	// that's resolved. ipcs.SetWirelessInfo stays in the package
+	// for incremental iteration.
+	intOr := func(e map[string]any, k string, d int) int {
+		if v, ok := e[k]; ok {
+			switch x := v.(type) {
+			case float64: return int(x)
+			case int:     return x
+			case string:  var n int; fmt.Sscanf(x, "%d", &n); return n
+			}
+		}
+		return d
+	}
+	strOr := func(e map[string]any, k, d string) string {
+		if v, ok := e[k].(string); ok { return v }
+		return d
+	}
+	_ = ipcs.SetWirelessInfo // reserved for future native SET
 	g, err := getGoahead()
 	if err != nil { writeErr(w, 500, err.Error()); return }
-	// Encode with the same priKey the server will use to decode on receipt.
 	if err := g.RefreshPriKey(); err != nil {
 		writeErr(w, 502, "refresh priKey: " + err.Error()); return
 	}
@@ -315,41 +337,26 @@ func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 	// Build the wire-format wifiList in the exact shape the stock UI sends.
 	payload := map[string]any{"wifiList": []map[string]any{}}
 	for _, e := range in.WifiList {
-		// Any of these can be absent -- default sensibly.
-		intOr := func(k string, d int) int {
-			if v, ok := e[k]; ok {
-				switch x := v.(type) {
-				case float64: return int(x)
-				case int:     return x
-				case string:  var n int; fmt.Sscanf(x, "%d", &n); return n
-				}
-			}
-			return d
-		}
-		strOr := func(k, d string) string {
-			if v, ok := e[k].(string); ok { return v }
-			return d
-		}
-		plaintextKey := strOr("securitykey", "")
+		plaintextKey := strOr(e, "securitykey", "")
 		encKey, err := g.EncodePassword(plaintextKey)
 		if err != nil { writeErr(w, 502, "encode key: " + err.Error()); return }
 		row := map[string]any{
-			"freqband":     intOr("freqband", 0),
-			"status":       fmt.Sprintf("%d", intOr("status", intOr("ssidstatus", 1))),
-			"ssid":         strOr("ssid", ""),
-			"securitymode": intOr("securitymode", 3),
+			"freqband":     intOr(e, "freqband", 0),
+			"status":       fmt.Sprintf("%d", intOr(e, "status", intOr(e, "ssidstatus", 1))),
+			"ssid":         strOr(e, "ssid", ""),
+			"securitymode": intOr(e, "securitymode", 3),
 			"securitykey":  encKey,
-			"mode":         intOr("mode", 4),
-			"channel":      intOr("channel", 0),
-			"bandwidth":    intOr("bandwidth", 0),
-			"broadcast":    intOr("broadcast", 1),
-			"sleeptime":    intOr("sleeptime", 10),
-			"wmm":          fmt.Sprintf("%d", intOr("wmm", intOr("wmmenable", 0))),
-			"userprivacy":  fmt.Sprintf("%d", intOr("userprivacy", intOr("apisolate", 0))),
-			"maxuser":      intOr("maxuser", 10),
-			"band":         intOr("band", intOr("freqband", 0)),
-			"wmmenable":    intOr("wmm", intOr("wmmenable", 0)),
-			"apisolate":    intOr("userprivacy", intOr("apisolate", 0)),
+			"mode":         intOr(e, "mode", 4),
+			"channel":      intOr(e, "channel", 0),
+			"bandwidth":    intOr(e, "bandwidth", 0),
+			"broadcast":    intOr(e, "broadcast", 1),
+			"sleeptime":    intOr(e, "sleeptime", 10),
+			"wmm":          fmt.Sprintf("%d", intOr(e, "wmm", intOr(e, "wmmenable", 0))),
+			"userprivacy":  fmt.Sprintf("%d", intOr(e, "userprivacy", intOr(e, "apisolate", 0))),
+			"maxuser":      intOr(e, "maxuser", 10),
+			"band":         intOr(e, "band", intOr(e, "freqband", 0)),
+			"wmmenable":    intOr(e, "wmm", intOr(e, "wmmenable", 0)),
+			"apisolate":    intOr(e, "userprivacy", intOr(e, "apisolate", 0)),
 		}
 		payload["wifiList"] = append(payload["wifiList"].([]map[string]any), row)
 	}

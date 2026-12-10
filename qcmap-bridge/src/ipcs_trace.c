@@ -20,7 +20,7 @@ static void init(void) {
 
 static void log_line(const char *prefix, int fd, const void *buf, long n) {
     if (logfd < 0) return;
-    char line[600];
+    char line[2048];
     static const char hex[] = "0123456789abcdef";
     int li = 0;
     while (*prefix && li < 50) line[li++] = *prefix++;
@@ -34,16 +34,18 @@ static void log_line(const char *prefix, int fd, const void *buf, long n) {
     if (v == 0) num[ti++] = '0'; else { while (v) { num[ti++] = '0' + (v%10); v/=10; } }
     while (ti) line[li++] = num[--ti];
     line[li++] = ' ';
-    long cap = n > 128 ? 128 : n;
+    long cap = n > 512 ? 512 : n;
     const unsigned char *b = (const unsigned char*)buf;
-    for (long i = 0; i < cap && li < 500; i++) {
-        line[li++] = hex[b[i] >> 4];
-        line[li++] = hex[b[i] & 0xf];
+    // write hex directly to fd in chunks to avoid line-buffer size limits
+    for (long i = 0; i < cap; i++) {
+        char hb[2] = {hex[b[i] >> 4], hex[b[i] & 0xf]};
+        line[li++] = hb[0]; line[li++] = hb[1];
+        if (li > 1800) {
+            syscall(SYS_write, logfd, line, li);
+            li = 0;
+        }
     }
-    line[li++] = ' '; line[li++] = '|';
-    for (long i = 0; i < cap && li < 580; i++)
-        line[li++] = (b[i] >= 32 && b[i] < 127) ? b[i] : '.';
-    line[li++] = '|'; line[li++] = '\n';
+    line[li++] = '\n';
     syscall(SYS_write, logfd, line, li);
 }
 
