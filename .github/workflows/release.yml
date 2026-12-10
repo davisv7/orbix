@@ -1,0 +1,270 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install cross-toolchains + build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends \
+            gcc-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross \
+            bc flex bison libssl-dev
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      # ---- orbix-api + orbix-schedule ----
+      - name: build Go binaries
+        env:
+          CGO_ENABLED: '0'
+          GOARCH: arm
+          GOARM: '7'
+          GOOS: linux
+        run: |
+          mkdir -p dist/bin
+          (cd backend         && go build -trimpath -ldflags "-s -w" -o ../dist/bin/orbix-api .)
+          (cd schedule-daemon && go build -trimpath -ldflags "-s -w" -o ../dist/bin/orbix-schedule .)
+
+      # ---- ipcs_trace.so ----
+      # Hard-float apt toolchain + -mfloat-abi=softfp + ELF-flag flip.
+      # The HF toolchain only ships stubs-hard.h; drop in an empty
+      # stubs-soft.h so softfp compile finds a header.
+      - name: build ipcs_trace.so
+        run: |
+          # The hf toolchain only ships stubs-hard.h; -mfloat-abi=softfp
+          # looks for stubs-soft.h. Create an empty one in the sysroot
+          # ubuntu installs libc6-dev-armhf-cross to.
+          SYSROOT_INC=/usr/arm-linux-gnueabihf/include/gnu
+          sudo mkdir -p "$SYSROOT_INC"
+          [ -f "$SYSROOT_INC/stubs-soft.h" ] || sudo touch "$SYSROOT_INC/stubs-soft.h"
+          arm-linux-gnueabihf-gcc -shared -fPIC -O2 -mfloat-abi=softfp \
+            -I qcmap-bridge/src \
+            -Wl,--no-warn-mismatch \
+            -Wl,--no-copy-dt-needed-entries \
+            -Wl,--unresolved-symbols=ignore-in-shared-libs \
+            qcmap-bridge/src/ipcs_trace.c \
+            -o dist/bin/ipcs_trace.so
+          # Clear the hard-float flag bit in the ELF header (byte 37)
+          printf '\x00' | dd of=dist/bin/ipcs_trace.so bs=1 seek=37 count=1 conv=notrunc
+
+      # ---- wg (wireguard-tools, glibc-static) ----
+      # Static-linked so it runs regardless of the device's glibc version.
+      # wg is a thin netlink client and doesn't do NSS lookups, so the
+      # usual static-glibc landmines don't apply.
+      - name: build wg
+        run: |
+          git clone --depth 1 https://git.zx2c4.com/wireguard-tools /tmp/wg-tools
+          make -C /tmp/wg-tools/src \
+            CC=arm-linux-gnueabihf-gcc \
+            LDFLAGS="-static" \
+            wg
+          arm-linux-gnueabihf-strip /tmp/wg-tools/src/wg
+          cp /tmp/wg-tools/src/wg dist/bin/wg
+
+      # ---- ip (iproute2, glibc-static, lib+ip only) ----
+      # Recipe (verified locally):
+      #   1. ./configure with cross CC/AR; detects libmnl/libelf/etc as
+      #      "no" on a clean cross-env, generates minimal config.mk
+      #   2. manually write include/version.h (git describe fails on shallow)
+      #   3. make SUBDIRS="lib ip" -- skips tc/bridge/etc which need libdl
+      #   4. -DHAVE_SETNS so include/namespace.h doesn't redeclare setns
+      - name: build ip
+        run: |
+          set -o pipefail
+          git clone --depth 1 --branch v5.17.0 https://github.com/shemminger/iproute2 /tmp/iproute2 2>&1 | tee /tmp/ip.log
+          cd /tmp/iproute2
+          # Point PKG_CONFIG at a no-op so configure can't resolve host
+          # libs (libselinux, libcap, etc) and fall through to HAVE_*:=n.
+          # Otherwise the runner's host-arch libs get written into
+          # config.mk's LDLIBS and the cross-link 404s on armhf versions.
+          CC=arm-linux-gnueabihf-gcc AR=arm-linux-gnueabihf-ar PKG_CONFIG=false \
+            ./configure --libbpf-force=off 2>&1 | tee -a /tmp/ip.log
+          echo 'static const char version[] = "5.17.0";' > include/version.h
+          if ! make -j$(nproc) \
+              CC=arm-linux-gnueabihf-gcc AR=arm-linux-gnueabihf-ar \
+              LDFLAGS="-static" EXTRA_CFLAGS="-DHAVE_SETNS" \
+              SUBDIRS="lib ip" 2>&1 | tee -a /tmp/ip.log; then
+            # Dump log tail directly into the error annotation.
+            TAIL=$(tail -50 /tmp/ip.log | sed 's/%/%25/g;s/\r/%0D/g' | awk 'BEGIN{ORS="%0A"}1')
+            echo "::error title=ip build failed::${TAIL}"
+            exit 1
+          fi
+          arm-linux-gnueabihf-strip ip/ip
+          cp ip/ip $GITHUB_WORKSPACE/dist/bin/ip
+
+      # ---- kernel modules: wireguard.ko, udp_tunnel.ko, ip6_udp_tunnel.ko ----
+      # Port of scripts/build-kernel-modules.sh to the apt toolchain.
+      - name: cache CAF kernel tree
+        id: cache-caf
+        uses: actions/cache@v4
+        with:
+          path: /tmp/caf-msm-3.18
+          key: caf-msm-3.18-LE.UM.2.3.6.c9-01200-9x07-v3
+
+      - name: clone CAF msm-3.18
+        if: steps.cache-caf.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch LE.UM.2.3.6.c9-01200-9x07 \
+            https://git.codelinaro.org/clo/la/kernel/msm-3.18.git \
+            /tmp/caf-msm-3.18
+
+      - name: patch kernel tree + prepare build
+        run: |
+          cd /tmp/caf-msm-3.18
+          # Force SUBLEVEL=48 for vermagic match (CAF went .20 -> .120;
+          # TRACING/CPU bits align better than kernel.org's .48)
+          sed -i 's|^SUBLEVEL = 120$|SUBLEVEL = 48|' Makefile
+          # Kill localversion so no "+" on vermagic
+          : > scripts/setlocalversion
+          chmod +x scripts/setlocalversion
+          # python3-ify the gcc wrapper
+          cat > scripts/gcc-wrapper.py <<'PY'
+          #!/usr/bin/env python3
+          import os, sys
+          os.execvp(sys.argv[1], sys.argv[1:])
+          PY
+          chmod +x scripts/gcc-wrapper.py
+          # Add prompts so olddefconfig doesn't eat our choice.
+          # Guarded so re-runs on a cached tree don't double-patch.
+          grep -q '"orbix: force"' net/ipv4/Kconfig || \
+            sed -i '/^config NET_UDP_TUNNEL$/{n;s|tristate|tristate "orbix: force"|;}' net/ipv4/Kconfig
+          # Device config (shipped in repo)
+          cp $GITHUB_WORKSPACE/kernel-work/kernel-config.full .config
+          # Enable the UDP tunnel modules
+          if grep -q '^# CONFIG_NET_UDP_TUNNEL is not set' .config; then
+            sed -i 's|^# CONFIG_NET_UDP_TUNNEL is not set$|CONFIG_NET_UDP_TUNNEL=m|' .config
+          fi
+          # Drop LOCALVERSION_AUTO (adds git SHA to vermagic)
+          sed -i 's|^CONFIG_LOCALVERSION_AUTO=y$|# CONFIG_LOCALVERSION_AUTO is not set|' .config
+          # Python2 shim
+          mkdir -p /tmp/py2shim
+          printf '#!/usr/bin/env bash\nexec python3 "$@"\n' > /tmp/py2shim/python2
+          chmod +x /tmp/py2shim/python2
+
+      - name: build udp_tunnel + ip6_udp_tunnel modules
+        run: |
+          set -o pipefail
+          cd /tmp/caf-msm-3.18
+          export PATH="/tmp/py2shim:$PATH"
+          export ARCH=arm
+          export CROSS_COMPILE=arm-linux-gnueabihf-
+          HFLAGS="-fcommon -Wno-error"
+          rm -rf include/config include/generated
+          {
+            yes '' | make KBUILD_HOSTCFLAGS="$HFLAGS" HOSTCFLAGS="$HFLAGS" olddefconfig
+            make -j$(nproc) KBUILD_HOSTCFLAGS="$HFLAGS" HOSTCFLAGS="$HFLAGS" modules_prepare
+            make -j$(nproc) KBUILD_HOSTCFLAGS="$HFLAGS" HOSTCFLAGS="$HFLAGS" \
+              KCFLAGS="-Wno-error -Dfallthrough= -march=armv7-a -Wa,-march=armv7-a" \
+              net/ipv4/udp_tunnel.ko net/ipv6/ip6_udp_tunnel.ko
+          } 2>&1 | tee /tmp/kmod.log || {
+            TAIL=$(tail -60 /tmp/kmod.log | sed 's/%/%25/g;s/\r/%0D/g' | awk 'BEGIN{ORS="%0A"}1')
+            echo "::error title=kmod build failed::${TAIL}"
+            exit 1
+          }
+
+      - name: build wireguard.ko (wireguard-linux-compat)
+        run: |
+          git clone --depth 1 https://git.zx2c4.com/wireguard-linux-compat /tmp/wg-compat
+          # Our kernel now has the real udp_tunnel symbols; drop the compat shim
+          sed -i '/ccflags-y += -I\$(kbuild-dir)\/compat\/udp_tunnel\/include/d' \
+            /tmp/wg-compat/src/compat/Kbuild.include
+          sed -i '/wireguard-y += compat\/udp_tunnel\/udp_tunnel.o/d' \
+            /tmp/wg-compat/src/compat/Kbuild.include
+          export PATH="/tmp/py2shim:$PATH"
+          export ARCH=arm
+          export CROSS_COMPILE=arm-linux-gnueabihf-
+          HFLAGS="-fcommon -Wno-error"
+          make -C /tmp/wg-compat/src \
+            KERNELDIR=/tmp/caf-msm-3.18 \
+            KBUILD_HOSTCFLAGS="$HFLAGS" HOSTCFLAGS="$HFLAGS" \
+            KCFLAGS="-Wno-error -Dfallthrough= -march=armv7-a -Wa,-march=armv7-a" module
+
+      - name: strip + collect kernel modules
+        run: |
+          mkdir -p dist/kmod
+          STRIP=arm-linux-gnueabihf-strip
+          OBJC=arm-linux-gnueabihf-objcopy
+          for KO in \
+            /tmp/caf-msm-3.18/net/ipv4/udp_tunnel.ko \
+            /tmp/caf-msm-3.18/net/ipv6/ip6_udp_tunnel.ko \
+            /tmp/wg-compat/src/wireguard.ko
+          do
+            BASE=$(basename "$KO")
+            $STRIP --strip-debug "$KO"
+            $OBJC --remove-section=.ARM.extab* --remove-section=.ARM.exidx* \
+                  --remove-section=.note.gnu.build-id "$KO" "dist/kmod/$BASE"
+          done
+
+      # ---- bundle non-binary assets ----
+      - name: bundle sources + docs
+        run: |
+          mkdir -p dist/web dist/init dist/scripts dist/docs
+          cp -r frontend/.     dist/web/
+          cp init/hacks.sh     dist/init/
+          cp scripts/capture-ipcs.sh dist/scripts/ 2>/dev/null || true
+          cp README.md         dist/
+          cp docs/STATUS.md    dist/docs/
+          cp docs/SCOPE.md     dist/docs/
+          cp docs/LEARNINGS.md dist/docs/
+
+      - name: write INSTALL.md
+        run: |
+          cat > dist/INSTALL.md <<'EOF'
+          # orbix install (RC400L)
+
+          Pre-req: rooted RC400L with /data/hacks/ provisioned.
+
+          1. Copy the tarball to the device:
+             ```
+             scp orbix-*.tar.gz root@192.168.1.1:/tmp/
+             ssh root@192.168.1.1
+             cd /data/hacks
+             tar xzf /tmp/orbix-*.tar.gz --strip-components=1
+             ```
+          2. First install only -- install the LD_PRELOAD wrapper so new
+             endpoints can be reverse-engineered later:
+             ```
+             mv /usr/bin/goahead /usr/bin/goahead.real
+             cat > /usr/bin/goahead <<'EOS'
+             #!/bin/sh
+             exec env LD_PRELOAD=/data/hacks/bin/ipcs_trace.so /usr/bin/goahead.real "$@"
+             EOS
+             chmod +x /usr/bin/goahead
+             ```
+             orbix disables goahead at boot by overwriting this wrapper with
+             a no-op. Both halves of the flow (wrapper + no-op swap) live in
+             hacks.sh.
+          3. Start:
+             ```
+             /data/hacks/init/hacks.sh start
+             ```
+          4. Open http://192.168.1.1:8080/
+
+          See docs/LEARNINGS.md for device access + operational notes.
+          EOF
+
+      - name: package + sha256
+        run: |
+          mv dist orbix-${{ github.ref_name }}
+          tar czf orbix-${{ github.ref_name }}.tar.gz orbix-${{ github.ref_name }}
+          sha256sum orbix-${{ github.ref_name }}.tar.gz > orbix-${{ github.ref_name }}.tar.gz.sha256
+          ls -la orbix-${{ github.ref_name }}/bin orbix-${{ github.ref_name }}/kmod
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            orbix-*.tar.gz
+            orbix-*.tar.gz.sha256
+          generate_release_notes: true
