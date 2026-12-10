@@ -18,15 +18,20 @@ import (
 // Layout observed on the RC400L (2888 bytes total, 20 slots x 144 B
 // each plus a 4-byte curid):
 //
-//   [0]   u32 curid  (which profile is active, 1-based)
+//   [0]   u32 curid  (which profile is active)
 //   [4+k*144]
 //     [+0   .. +96)  profileName   (null-terminated, 96-byte slot)
 //     [+96  .. +136) apn           (null-terminated, 40-byte slot)
-//     [+136 .. +140) iptype        (u32)
-//     [+140 .. +144) authmode      (u32)
+//     [+136 .. +140) iptype        (u32; 4 = IPv4, 6 = IPv6, 10 = IPv4v6)
+//     [+140 .. +144) unknown       (not authmode -- cpe_daemon writes
+//                                   a monotonically-increasing value
+//                                   here for every profile we Add, so
+//                                   it's likely an internal slot ID)
 //
-// password + username slots are zero on our device; fields are
-// emitted as empty strings to match goahead.
+// password + username slots are zero on our device. authmode we send
+// in the Set payload goes to a different cpe_daemon field entirely;
+// GetProfile doesn't surface it here. Emit authmode=0 by default and
+// let callers override if they're caching state above us.
 func DecodeProfileList(payload []byte) map[string]any {
 	if len(payload) < 4 {
 		return map[string]any{"retcode": -1, "profileList": []any{}}
@@ -40,13 +45,12 @@ func DecodeProfileList(payload []byte) map[string]any {
 		if name == "" { continue }
 		apn    := readCString(payload[base+96 : base+136])
 		iptype := uint32At(payload, base+136)
-		auth   := uint32At(payload, base+140)
 		profiles = append(profiles, map[string]any{
 			"index":       slot + 1,
 			"profilename": name,
 			"apn":         apn,
 			"iptype":      iptype,
-			"authmode":    auth,
+			"authmode":    uint32(0),
 			"readonly":    0,
 			"username":    "",
 			"password":    "",

@@ -135,20 +135,74 @@ func readPortForwardRules() ([]portForwardRule, error) {
 	return rules, nil
 }
 
-// GET /api/v1/apn/profiles -- current APN profile list.
+// /api/v1/apn/profiles -- APN profile list + CRUD.
 // Native: talks directly to cpe_daemon over /tmp/MY_SOCKET using the
 // wire format RE'd via LD_PRELOAD (see qcmap-bridge/captures/).
-// Falls back to goahead if the direct IPC fails.
-func apnProfilesGet(w http.ResponseWriter, r *http.Request) {
-	if ir, err := ipcs.Call(&ipcs.ReqGetProfile, 5*time.Second); err == nil {
-		writeJSON(w, 200, ipcs.DecodeProfileList(ir.Payload))
-		return
-	} else { log.Printf("ipcs GetProfile failed: %v", err) }
-	var resp any
-	if err := gaCall("/action/GetProfile", nil, &resp); err != nil {
-		writeErr(w, 502, err.Error()); return
+//
+// Methods:
+//   GET    -- list profiles (DecodeProfileList)
+//   POST   -- add new profile (Index ignored, server allocates)
+//   PUT    -- modify existing profile (Index required)
+//   DELETE -- delete profile (Index required, other fields ignored)
+//
+// Response for Add/Set/Delete is a 44-byte task header with no payload;
+// treat a successful round-trip as success.
+func apnProfilesHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case "GET":
+		if ir, err := ipcs.Call(&ipcs.ReqGetProfile, 5*time.Second); err == nil {
+			writeJSON(w, 200, ipcs.DecodeProfileList(ir.Payload))
+			return
+		} else { log.Printf("ipcs GetProfile failed: %v", err) }
+		var resp any
+		if err := gaCall("/action/GetProfile", nil, &resp); err != nil {
+			writeErr(w, 502, err.Error()); return
+		}
+		writeJSON(w, 200, resp)
+	case "POST", "PUT":
+		var in struct {
+			Index       uint32 `json:"index"`
+			ProfileName string `json:"profilename"`
+			Username    string `json:"username"`
+			Password    string `json:"password"`
+			APN         string `json:"apn"`
+			AuthMode    uint32 `json:"authmode"`
+			IPType      uint32 `json:"iptype"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeErr(w, 400, err.Error()); return
+		}
+		if r.Method == "PUT" && in.Index == 0 {
+			writeErr(w, 400, "PUT requires index"); return
+		}
+		p := ipcs.APNProfile{
+			Index: in.Index, ProfileName: in.ProfileName,
+			Username: in.Username, Password: in.Password,
+			APN: in.APN, AuthMode: in.AuthMode, IPType: in.IPType,
+		}
+		var req *ipcs.Request
+		if r.Method == "POST" {
+			req = ipcs.AddProfile(p)
+		} else {
+			req = ipcs.SetProfile(p)
+		}
+		if _, err := ipcs.Call(req, 5*time.Second); err != nil {
+			writeErr(w, 502, err.Error()); return
+		}
+		writeJSON(w, 200, map[string]any{"source": "ipcs-direct", "method": r.Method})
+	case "DELETE":
+		var in struct{ Index uint32 `json:"index"` }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeErr(w, 400, err.Error()); return
+		}
+		if in.Index == 0 { writeErr(w, 400, "index required"); return }
+		if _, err := ipcs.Call(ipcs.DeleteProfile(in.Index), 5*time.Second); err != nil {
+			writeErr(w, 502, err.Error()); return
+		}
+		writeJSON(w, 200, map[string]any{"source": "ipcs-direct", "deleted": in.Index})
+	default:
+		writeErr(w, 405, "method not allowed")
 	}
-	writeJSON(w, 200, resp)
 }
 
 // extractApnProfiles scrapes printable-ASCII runs out of the IPCS
@@ -425,7 +479,7 @@ func wifiSSIDsFull(w http.ResponseWriter, r *http.Request) {
 func init() {
 	Register("/api/v1/firewall",              firewallGet)
 	Register("/api/v1/firewall/portforward",  portForwardGet)
-	Register("/api/v1/apn/profiles",          apnProfilesGet)
+	Register("/api/v1/apn/profiles",          apnProfilesHandler)
 	Register("/api/v1/wifi/station/scan",     wifiStationScan)
 	Register("/api/v1/wifi/station/info",     wifiStationInfo)
 	Register("/api/v1/system/logs",           logsHandler)
