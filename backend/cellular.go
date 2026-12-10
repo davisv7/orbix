@@ -389,6 +389,136 @@ func ussdDialHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"source": "native-at", "response": content, "raw": resp})
 }
 
+// --- Manual cell-network selection (native AT+COPS) ---
+//
+// AT+COPS? returns the current mode + optionally the current operator.
+// AT+COPS=? scans every reachable network -- slow (30-60s typical).
+// AT+COPS=<mode>[,<format>[,<oper>[,<AcT>]]] registers:
+//   mode: 0=auto, 1=manual, 2=deregister, 4=manual-fallback-to-auto
+//   format: 0=long alpha, 1=short alpha, 2=numeric
+//   oper: operator identifier in the chosen format (numeric is "MCCMNC")
+//   AcT: 0=GSM, 2=UTRAN, 7=E-UTRAN (LTE), 13=E-UTRAN NR5G
+//
+// Access technology (<act>) in response tuples uses the same enum.
+
+type netOperator struct {
+	Stat       int    `json:"stat"`    // 0=unknown, 1=available, 2=current, 3=forbidden
+	LongName   string `json:"longName"`
+	ShortName  string `json:"shortName"`
+	Numeric    string `json:"numeric"` // MCCMNC
+	AccessTech int    `json:"accessTech"`
+}
+
+// parseCOPSList extracts tuples from an +COPS: response.
+// Line shape: +COPS: (2,"AT&T","AT&T","310410",7),(1,"T-Mobile",...),,(0-4),(0-2)
+func parseCOPSList(raw string) []netOperator {
+	var out []netOperator
+	i := strings.Index(raw, "+COPS:")
+	if i < 0 { return out }
+	body := raw[i+len("+COPS:"):]
+	for {
+		open := strings.IndexByte(body, '(')
+		if open < 0 { break }
+		close := strings.IndexByte(body[open:], ')')
+		if close < 0 { break }
+		tuple := body[open+1 : open+close]
+		body = body[open+close+1:]
+		// Operator tuples quote the long + short names; the trailing
+		// mode-list and act-list tuples are bare ints like "(0,1,2,4)"
+		// or ranges "(0-4)" and don't contain quotes. Filter on that.
+		if !strings.Contains(tuple, `"`) { continue }
+		fields := splitCSVQuoted(tuple)
+		if len(fields) < 4 { continue }
+		stat, _ := strconv.Atoi(strings.TrimSpace(fields[0]))
+		var op netOperator
+		op.Stat = stat
+		op.LongName  = strings.Trim(fields[1], ` "`)
+		op.ShortName = strings.Trim(fields[2], ` "`)
+		op.Numeric   = strings.Trim(fields[3], ` "`)
+		if len(fields) > 4 { op.AccessTech, _ = strconv.Atoi(strings.TrimSpace(fields[4])) }
+		out = append(out, op)
+	}
+	return out
+}
+
+// POST /api/v1/cellular/network-scan
+// AT+COPS=? -- slow; timeout 90s.
+func networkScanHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
+	raw, err := atRun("AT+COPS=?", 90*time.Second)
+	if err != nil { writeErr(w, 502, "COPS=?: "+err.Error()); return }
+	ops := parseCOPSList(raw)
+	writeJSON(w, 200, map[string]any{
+		"source":    "native-at",
+		"operators": ops,
+		"count":     len(ops),
+	})
+}
+
+// POST /api/v1/cellular/network-register
+// Body: {mode: "auto"|"manual"|"deregister"|"manual-auto",
+//        numeric?: "MCCMNC", accessTech?: int}
+//
+// For manual modes, numeric is required. accessTech is optional
+// (default omitted -> let modem choose).
+func networkRegisterHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
+	var in struct {
+		Mode       string `json:"mode"`
+		Numeric    string `json:"numeric"`
+		AccessTech *int   `json:"accessTech"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, 400, err.Error()); return
+	}
+	var modeN int
+	switch in.Mode {
+	case "auto":        modeN = 0
+	case "manual":      modeN = 1
+	case "deregister":  modeN = 2
+	case "manual-auto": modeN = 4
+	default: writeErr(w, 400, "mode must be auto|manual|deregister|manual-auto"); return
+	}
+	var cmd string
+	switch modeN {
+	case 0, 2:
+		cmd = fmt.Sprintf("AT+COPS=%d", modeN)
+	default:
+		if in.Numeric == "" { writeErr(w, 400, "numeric MCCMNC required for manual modes"); return }
+		if in.AccessTech != nil {
+			cmd = fmt.Sprintf(`AT+COPS=%d,2,"%s",%d`, modeN, in.Numeric, *in.AccessTech)
+		} else {
+			cmd = fmt.Sprintf(`AT+COPS=%d,2,"%s"`, modeN, in.Numeric)
+		}
+	}
+	resp, err := atRun(cmd, 60*time.Second)
+	if err != nil { writeErr(w, 502, "COPS set: "+err.Error()); return }
+	writeJSON(w, 200, map[string]any{
+		"source":   "native-at",
+		"cmd":      cmd,
+		"response": resp,
+	})
+}
+
+// GET /api/v1/cellular/network-status
+// AT+COPS? -> {mode, format, operator?, accessTech?}
+func networkStatusHandler(w http.ResponseWriter, r *http.Request) {
+	raw, err := atRun("AT+COPS?", 5*time.Second)
+	if err != nil { writeErr(w, 502, err.Error()); return }
+	out := map[string]any{"source": "native-at", "raw": raw}
+	// +COPS: <mode>[,<format>,"<oper>"[,<act>]]
+	i := strings.Index(raw, "+COPS:")
+	if i >= 0 {
+		rest := strings.TrimSpace(raw[i+len("+COPS:"):])
+		fields := splitCSVQuoted(rest)
+		if len(fields) > 0 { out["mode"], _ = strconv.Atoi(strings.TrimSpace(fields[0])) }
+		if len(fields) > 1 { out["format"], _ = strconv.Atoi(strings.TrimSpace(fields[1])) }
+		if len(fields) > 2 { out["operator"] = strings.Trim(fields[2], ` "`) }
+		if len(fields) > 3 { out["accessTech"], _ = strconv.Atoi(strings.TrimSpace(fields[3])) }
+	}
+	writeJSON(w, 200, out)
+}
+
 // --- Soft reboot ---
 
 func systemRebootHandler(w http.ResponseWriter, r *http.Request) {
@@ -408,6 +538,9 @@ func init() {
 	Register("/api/v1/sms/inbox",             smsInboxHandler)
 	Register("/api/v1/sms/send",              smsSendHandler)
 	Register("/api/v1/sms/status-report",     smsStatusReportHandler)
+	Register("/api/v1/cellular/network-scan",     networkScanHandler)
+	Register("/api/v1/cellular/network-register", networkRegisterHandler)
+	Register("/api/v1/cellular/network-status",   networkStatusHandler)
 	Register("/api/v1/ussd/dial",             ussdDialHandler)
 	Register("/api/v1/system/reboot",         systemRebootHandler)
 }
