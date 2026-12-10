@@ -51,3 +51,7 @@ kernel-work/*.tar.xz
 kernel-work/caf-tags.txt
 kernel-work/device-modules.txt
 kernel-work/kernel-version.txt
+
+# daemon host build artifacts
+/schedule-daemon/schedule-daemon
+/schedule-daemon/orbix-schedule
