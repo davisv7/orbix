@@ -41,7 +41,7 @@
 
 | Endpoint | Calls stock | Native? |
 |---|---|---|
-| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **partial** — AT for SIM/signal/operator/roaming; **ipcs-direct** for dataEnabled / dataRoamingAllowed (GetMobileConnectionInfo msgId=0xf); goahead still fills DialStatus, InternetMode, VoLTE, NetworkType, PIN/PUK try counts |
+| GET /api/v1/cellular/info             | GetPinManageStatus + GetDialStatus + GetInternetMode + GetWirelessNetworkInfo | **yes (hybrid)** — AT for SIM/signal/operator/roaming; **ipcs-direct** for DialStatus, InternetMode, PinTimes, PukTimes, dataEnabled, dataRoamingAllowed. No goahead in the hot path; VoLTE and NetworkType remain 0 (not yet decoded) |
 | POST /api/v1/cellular/data-roaming    | SetMobileDataRoamingStatus | **yes** — ipcs-direct (dstTask=4 msgId=0x9 + u32 allowed payload) |
 | GET /api/v1/sms/inbox                 | GetSmsBoxInfo | **yes** — native AT+CMGL (text mode) |
 | POST /api/v1/sms/send                 | SendSmsMessage | **yes** — native two-stage AT+CMGS |

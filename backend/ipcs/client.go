@@ -124,13 +124,18 @@ func Call(req *Request, timeout time.Duration) (*Response, error) {
 // is a goahead /action/* equivalent; we treat them as magic
 // numbers until we fully RE the dispatch table.
 var (
-	ReqGetProfile          = Request{DstTask: 4, MsgID: 0,      RespLen: 0xb48}
-	ReqGetWirelessInfo     = Request{DstTask: 5, MsgID: 0x64,   RespLen: 0x130}
-	ReqGetWifiStationInfo  = Request{DstTask: 2, MsgID: 0x1791, RespLen: 0x230}
-	ReqWifiStationScan     = Request{DstTask: 5, MsgID: 0x14,   RespLen: 0x374}
+	ReqGetProfile              = Request{DstTask: 4, MsgID: 0,      RespLen: 0xb48}
+	ReqGetWirelessInfo         = Request{DstTask: 5, MsgID: 0x64,   RespLen: 0x130}
+	ReqGetWifiStationInfo      = Request{DstTask: 2, MsgID: 0x1791, RespLen: 0x230}
+	ReqWifiStationScan         = Request{DstTask: 5, MsgID: 0x14,   RespLen: 0x374}
 	// GetMobileConnectionInfo returns the big struct with
 	// roamingstatus, datastatus, profileList, etc.
-	ReqGetMobileConnInfo   = Request{DstTask: 4, MsgID: 0xf,    RespLen: 0xb50}
+	ReqGetMobileConnInfo       = Request{DstTask: 4, MsgID: 0xf,    RespLen: 0xb50}
+	// cellular/info sub-calls (RE'd from LD_PRELOAD trace):
+	ReqGetPinManageStatus      = Request{DstTask: 3, MsgID: 0x31,   RespLen: 0x14}
+	ReqGetDialStatus           = Request{DstTask: 4, MsgID: 0x5,    RespLen: 0x4}
+	ReqGetInternetMode         = Request{DstTask: 2, MsgID: 0x1775, RespLen: 0x190}
+	ReqGetWirelessNetworkInfo  = Request{DstTask: 3, MsgID: 0x20,   RespLen: 0x11c}
 )
 
 // SetDataRoaming is a Set request: payload is the 4-byte allowed flag.

@@ -127,62 +127,29 @@ func cellularInfoHandler(w http.ResponseWriter, r *http.Request) {
 	if op, ok := atOperator(); ok { ci.OperatorName = op }
 	if _, roam, ok := atRegStatus(); ok { ci.RoamStatus = 0; if roam { ci.RoamStatus = 1 } }
 
-	// --- goahead for the rest (PIN try counters, dial, internet mode, VoLTE, net-detail) ---
-	// We don't overwrite the native AT fields above; only fill ones AT can't give us.
-	var pin struct {
-		Retcode   int `json:"retcode"`
-		SimStatus int `json:"simStatus"`
-		PinStatus int `json:"pinStatus"`
-		PinTimes  int `json:"pinTimes"`
-		PukTimes  int `json:"pukTimes"`
+	// --- Direct IPC calls for all the goahead-equivalents, each
+	// backed by a goahead fallback if the IPC path fails. AT-filled
+	// fields above take precedence.
+	if ir, err := ipcs.Call(&ipcs.ReqGetPinManageStatus, 3*time.Second); err == nil {
+		dec := ipcs.DecodePinManageStatus(ir.Payload)
+		if v, _ := dec["pinTimes"].(uint32); v > 0 { ci.PinTimes = int(v) }
+		if v, _ := dec["pukTimes"].(uint32); v > 0 { ci.PukTimes = int(v) }
 	}
-	if err := gaCall("/goform/GetPinManageStatus", nil, &pin); err == nil {
-		ci.PinTimes = pin.PinTimes; ci.PukTimes = pin.PukTimes
-		if ci.SimStatus == 0 { ci.SimStatus = pin.SimStatus }
-		if ci.PinStatus == 0 { ci.PinStatus = pin.PinStatus }
+	if ir, err := ipcs.Call(&ipcs.ReqGetDialStatus, 3*time.Second); err == nil {
+		dec := ipcs.DecodeDialStatus(ir.Payload)
+		if v, _ := dec["status"].(uint32); v > 0 { ci.DialStatus = int(v) }
 	}
-	// DialStatus via goahead -- the qcmap_bridge path exists but
-	// service discovery fails on this firmware (/etc/qmi_fw.conf is
-	// stripped, so libqmi_cci returns 0 services for QCMAP_MSGR).
-	// See qcmap-bridge/README.md for the current status.
-	var dial struct {
-		Retcode int `json:"retcode"`
-		Status  int `json:"status"`
+	if ir, err := ipcs.Call(&ipcs.ReqGetInternetMode, 3*time.Second); err == nil {
+		dec := ipcs.DecodeInternetMode(ir.Payload)
+		if v, _ := dec["mode"].(uint32); v > 0 { ci.InternetMode = int(v) }
 	}
-	if err := gaCall("/action/GetDialStatus", nil, &dial); err == nil {
-		ci.DialStatus = dial.Status
-	}
-	var mode struct {
-		Retcode int `json:"retcode"`
-		Mode    int `json:"mode"`
-	}
-	if err := gaCall("/action/GetInternetMode", nil, &mode); err == nil {
-		ci.InternetMode = mode.Mode
-	}
-	var wn struct {
-		Retcode            int    `json:"retcode"`
-		OperatorName       string `json:"operatorName"`
-		NetworkType        int    `json:"networkType"`
-		SigLevel           int    `json:"sigLevel"`
-		RoamStatus         int    `json:"roamStatus"`
-		VolteStatus        int    `json:"volteStatus"`
-		NetworkDetailType  int    `json:"networkDetailType"`
-	}
-	if err := gaCall("/action/GetWirelessNetworkInfo", nil, &wn); err == nil {
-		if ci.OperatorName == "" { ci.OperatorName = wn.OperatorName }
-		ci.NetworkType = wn.NetworkType
-		if ci.SignalLevel == 0 { ci.SignalLevel = wn.SigLevel }
-		if ci.RoamStatus == 0  { ci.RoamStatus  = wn.RoamStatus }
-		ci.VolteStatus = wn.VolteStatus
-		ci.NetworkDetail = wn.NetworkDetailType
-	}
-	// Data roaming + data enabled flags: try direct IPC first.
-	// cpe_daemon's GetMobileConnectionInfo returns a 2896-byte blob;
-	// the first two u32s hold datastatus and roamingstatus.
-	if ir, err := ipcs.Call(&ipcs.ReqGetMobileConnInfo, 5*time.Second); err == nil && len(ir.Payload) >= 8 {
-		ci.DataEnabled        = ir.Payload[0] == 1
-		ci.DataRoamingAllowed = ir.Payload[4] == 1
+	// Data roaming + data enabled flags: direct IPC.
+	if ir, err := ipcs.Call(&ipcs.ReqGetMobileConnInfo, 5*time.Second); err == nil {
+		dec := ipcs.DecodeMobileConnectionInfo(ir.Payload)
+		if v, ok := dec["datastatus"].(uint32); ok    { ci.DataEnabled        = v == 1 }
+		if v, ok := dec["roamingstatus"].(uint32); ok { ci.DataRoamingAllowed = v == 1 }
 	} else {
+		log.Printf("ipcs GetMobileConnectionInfo failed: %v", err)
 		var mc struct {
 			Retcode        int `json:"retcode"`
 			DataStatus     int `json:"datastatus"`

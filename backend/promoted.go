@@ -140,18 +140,10 @@ func readPortForwardRules() ([]portForwardRule, error) {
 // wire format RE'd via LD_PRELOAD (see qcmap-bridge/captures/).
 // Falls back to goahead if the direct IPC fails.
 func apnProfilesGet(w http.ResponseWriter, r *http.Request) {
-	ipcsResp, ipcsErr := ipcs.Call(&ipcs.ReqGetProfile, 5*time.Second)
-	if ipcsErr == nil {
-		writeJSON(w, 200, map[string]any{
-			"source":   "ipcs-direct",
-			"rawHex":   fmt.Sprintf("%x", ipcsResp.Payload),
-			"profiles": extractApnProfiles(ipcsResp.Payload),
-			"retcode":  0,
-		})
+	if ir, err := ipcs.Call(&ipcs.ReqGetProfile, 5*time.Second); err == nil {
+		writeJSON(w, 200, ipcs.DecodeProfileList(ir.Payload))
 		return
-	}
-	// surface the ipcs failure so we can diagnose, then fall through
-	log.Printf("ipcs.Call for GetProfile failed: %v", ipcsErr)
+	} else { log.Printf("ipcs GetProfile failed: %v", err) }
 	var resp any
 	if err := gaCall("/action/GetProfile", nil, &resp); err != nil {
 		writeErr(w, 502, err.Error()); return
@@ -381,11 +373,7 @@ var _ = strings.Contains
 // (unencoded) format than the goahead JSON.
 func wifiSSIDsFull(w http.ResponseWriter, r *http.Request) {
 	if ir, err := ipcs.Call(&ipcs.ReqGetWirelessInfo, 5*time.Second); err == nil {
-		writeJSON(w, 200, map[string]any{
-			"source":  "ipcs-direct",
-			"rawHex":  fmt.Sprintf("%x", ir.Payload),
-			"strings": extractAsciiRuns(ir.Payload, 4),
-		})
+		writeJSON(w, 200, ipcs.DecodeWirelessInfo(ir.Payload))
 		return
 	} else { log.Printf("ipcs GetWirelessInfo failed: %v", err) }
 	g, err := getGoahead()
