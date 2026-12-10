@@ -306,13 +306,6 @@ func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error()); return
 	}
 
-	// Native ipcs path is experimental for SET: payload structure is
-	// captured (see qcmap-bridge/captures/wifi-set-full.txt), but
-	// slot 0 vs slot 1 routing isn't fully figured out -- a naive
-	// write overwrites band 0 with band 1's data. Falling back to
-	// goahead (which handles the band dispatch correctly) until
-	// that's resolved. ipcs.SetWirelessInfo stays in the package
-	// for incremental iteration.
 	intOr := func(e map[string]any, k string, d int) int {
 		if v, ok := e[k]; ok {
 			switch x := v.(type) {
@@ -327,7 +320,28 @@ func wifiSetSSIDs(w http.ResponseWriter, r *http.Request) {
 		if v, ok := e[k].(string); ok { return v }
 		return d
 	}
-	_ = ipcs.SetWirelessInfo // reserved for future native SET
+	// Native SET via direct cpe_daemon IPC. Payload and task header
+	// shaped by byte-diff against captured goahead write; slot 0 and
+	// slot 1 have asymmetric field offsets (see ipcs.SetWirelessInfo).
+	var slots [2]ipcs.WifiSSID
+	for i, e := range in.WifiList {
+		if i > 1 { break }
+		slots[i] = ipcs.WifiSSID{
+			SSID:         strOr(e, "ssid", ""),
+			SecurityKey:  strOr(e, "securitykey", ""),
+			SecurityMode: uint32(intOr(e, "securitymode", 3)),
+			Mode:         uint32(intOr(e, "mode", 4+i)),
+			Broadcast:    uint32(intOr(e, "broadcast", 1)),
+			Sleeptime:    uint32(intOr(e, "sleeptime", 10)),
+			MaxUser:      uint32(intOr(e, "maxuser", 10)),
+		}
+	}
+	if _, err := ipcs.Call(ipcs.SetWirelessInfo(slots), 8*time.Second); err == nil {
+		writeJSON(w, 200, map[string]any{"source": "ipcs-direct", "retcode": 0})
+		return
+	} else { log.Printf("ipcs SetWirelessInfo failed: %v", err) }
+
+	// goahead fallback preserved for safety
 	g, err := getGoahead()
 	if err != nil { writeErr(w, 500, err.Error()); return }
 	if err := g.RefreshPriKey(); err != nil {

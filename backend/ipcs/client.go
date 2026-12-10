@@ -88,10 +88,18 @@ func Call(req *Request, timeout time.Duration) (*Response, error) {
 	binary.LittleEndian.PutUint32(body[8:12],  req.MsgID)
 	binary.LittleEndian.PutUint32(body[12:16], 0xffffffff)
 	// 12 bytes offset 16-27 left as zero (stale stack in goahead; server ignores)
-	binary.LittleEndian.PutUint32(body[28:32], srcTaskGoahead)
-	binary.LittleEndian.PutUint32(body[32:36], 0)
-	binary.LittleEndian.PutUint32(body[36:40], req.RespLen)
-	binary.LittleEndian.PutUint32(body[40:44], 0)
+	if len(req.Payload) > 0 {
+		// Observed SET header shape:
+		//   [28]: 0x0f (Set-op marker, not srcEcho like Get)
+		//   [32]: u32 payload length
+		//   [36]: 0 (respLen is in the wire frame for Sets)
+		binary.LittleEndian.PutUint32(body[28:32], 0x0f)
+		binary.LittleEndian.PutUint32(body[32:36], uint32(len(req.Payload)))
+	} else {
+		// Get: srcEcho=6 at +28, respLen at +36.
+		binary.LittleEndian.PutUint32(body[28:32], srcTaskGoahead)
+		binary.LittleEndian.PutUint32(body[36:40], req.RespLen)
+	}
 	copy(body[44:], req.Payload)
 	if _, err := conn.Write(body); err != nil {
 		return nil, fmt.Errorf("write body: %w", err)
@@ -158,32 +166,59 @@ type WifiSSID struct {
 	MaxUser      uint32
 }
 
-// SetWirelessInfo builds the 304-byte SetWirelessInfo payload (two
-// SSID slots on this firmware) and returns the request ready to send.
-// Observed slot layouts aren't symmetric: slot 0 is 152 bytes and
-// its u32 fields start at relative +112; slot 1 is 144 bytes with
-// u32 fields starting at relative +116. Both slots have ssid at +0
-// and plaintext key at +40.
+// SetWirelessInfo builds the 304-byte SetWirelessInfo payload for
+// 2 SSID slots. Field offsets per slot (verified by byte-diff of
+// the captured goahead write):
+//
+//   slot 0 at payload offset 8 (152 bytes):
+//     +0   ssid[32]
+//     +40  securitykey[32] plaintext
+//     +108 securitymode (u32)
+//     +112 mode         (u32)
+//     +124 broadcast    (u32)
+//     +128 sleeptime    (u32)
+//     +132 maxuser      (u32)
+//     +144 enabled      (u32, 1 = SSID broadcast on)
+//
+//   slot 1 at payload offset 160 (144 bytes; fields +4 from slot 0):
+//     +0   ssid[32]
+//     +36  enabled      (u32, 1 = SSID broadcast on)
+//     +40  securitykey[32]
+//     +116 securitymode (u32)
+//     +120 mode         (u32)
+//     +132 broadcast    (u32)
+//     +136 sleeptime    (u32)
+//     +140 maxuser      (u32)
 func SetWirelessInfo(slots [2]WifiSSID) *Request {
 	payload := make([]byte, 304)
-	// 8-byte payload header: [0..4) retcode-ish, [4..8) slot count = 1
-	// (not 2; cpe_daemon echoes this but doesn't enforce)
 	binary.LittleEndian.PutUint32(payload[4:8], 1)
-	// Slot 0 at payload offset 8.
-	writeSlot(payload, 8, slots[0], 112)
-	// Slot 1 at payload offset 160, fields +4 bytes further in.
-	writeSlot(payload, 160, slots[1], 116)
+	// Slot 0: fieldsOff=108, enabledOff=144
+	writeSlot0(payload, 8, slots[0])
+	// Slot 1: fieldsOff=116, enabledOff=36
+	writeSlot1(payload, 160, slots[1])
 	return &Request{DstTask: 5, MsgID: 0x66, RespLen: 0x130, Payload: payload}
 }
 
-func writeSlot(payload []byte, base int, s WifiSSID, fieldsOff int) {
+func writeSlot0(payload []byte, base int, s WifiSSID) {
 	copyCString(payload[base:base+32], s.SSID)
 	copyCString(payload[base+40:base+72], s.SecurityKey)
-	binary.LittleEndian.PutUint32(payload[base+fieldsOff:],    s.SecurityMode)
-	binary.LittleEndian.PutUint32(payload[base+fieldsOff+4:],  s.Mode)
-	binary.LittleEndian.PutUint32(payload[base+fieldsOff+16:], s.Broadcast)
-	binary.LittleEndian.PutUint32(payload[base+fieldsOff+20:], s.Sleeptime)
-	binary.LittleEndian.PutUint32(payload[base+fieldsOff+24:], s.MaxUser)
+	binary.LittleEndian.PutUint32(payload[base+108:], s.SecurityMode)
+	binary.LittleEndian.PutUint32(payload[base+112:], s.Mode)
+	binary.LittleEndian.PutUint32(payload[base+124:], s.Broadcast)
+	binary.LittleEndian.PutUint32(payload[base+128:], s.Sleeptime)
+	binary.LittleEndian.PutUint32(payload[base+132:], s.MaxUser)
+	binary.LittleEndian.PutUint32(payload[base+144:], 1) // enabled
+}
+
+func writeSlot1(payload []byte, base int, s WifiSSID) {
+	copyCString(payload[base:base+32], s.SSID)
+	binary.LittleEndian.PutUint32(payload[base+36:], 1) // enabled flag BEFORE the key
+	copyCString(payload[base+40:base+72], s.SecurityKey)
+	binary.LittleEndian.PutUint32(payload[base+116:], s.SecurityMode)
+	binary.LittleEndian.PutUint32(payload[base+120:], s.Mode)
+	binary.LittleEndian.PutUint32(payload[base+132:], s.Broadcast)
+	binary.LittleEndian.PutUint32(payload[base+136:], s.Sleeptime)
+	binary.LittleEndian.PutUint32(payload[base+140:], s.MaxUser)
 }
 
 func copyCString(dst []byte, src string) {
