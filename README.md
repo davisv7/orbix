@@ -1,44 +1,111 @@
 # orbix
 
-Custom firmware mods for the Verizon Orbic Speed RC400L (`ORB400L_V1.2.0_BVZRT`).
+Self-hosted admin for the Verizon Orbic Speed RC400L (`ORB400L_V1.2.0_BVZRT`).
+Replaces the stock `goahead` web admin with a native Go HTTP daemon
+and exposes the features Verizon's firmware had buried.
 
-**Scope:** retro-utility admin UI, 128x128 LCD daemon (QR + screensaver), reboot-persistent SSH,
-DNS ad-blocking capability, WPA2-AES default, secure-by-default factory image.
+**Background:**
+- [the most underpriced overpriced router](https://htlc.dev/posts/wireguard-in-kernel-on-a-hotspot-without-source/) — WireGuard in the kernel on a hotspot without published source
+- [the hundred and twenty-nine hidden endpoints](https://htlc.dev/posts/throwing-out-the-vendor-admin/) — reverse-engineering the IPC and replacing the whole admin
 
-## Layout
+## What you get
+
+A single Go binary (`orbix-api`) serving a Preact admin UI on port 8080
+with:
+
+- All 35 stock-UI endpoints natively reimplemented
+- 14 features Verizon's UI never exposed: USSD dialer, Wi-Fi station
+  mode, APN profile CRUD, manual cell-network selection, WPS PIN
+  control, SIM unlock status, firmware upgrade, WireGuard admin, SMS
+  CRUD, data roaming toggle, privacy toggles (CWMP + OMA-DM), admin
+  username change, factory reset, logout
+- Bearer-token auth with bootstrap mode (first install = anonymous
+  until a token is minted)
+- `orbix-schedule` companion daemon that enforces a Wi-Fi schedule
+  JSON on 1-minute ticks
+- DNS adblock with dnsmasq SIGHUP integration
+- Connected clients view with persistent annotations
+- Config backup / restore (one-shot clone a settings file to another
+  puck)
+
+The `goahead` stock admin is disabled at boot by swapping its wrapper
+to a no-op, freeing port 80 and a few megabytes of resident memory.
+Nothing in `orbix-api` depends on it once installed.
+
+Full endpoint matrix and what's still partial / unstarted:
+[`docs/STATUS.md`](docs/STATUS.md).
+
+## Install
+
+Fast path, from a release tarball:
+
+```sh
+# On your host (with ssh access to the device):
+curl -L https://github.com/davisv7/orbix/releases/latest/download/orbix-v0.1.0.tar.gz -o /tmp/orbix.tar.gz
+scp /tmp/orbix.tar.gz root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 'cd /data/hacks && tar xzf /tmp/orbix.tar.gz --strip-components=1 && ./init/hacks.sh start'
+```
+
+Then open `http://192.168.1.1:8080/`. On a fresh install you'll land
+in bootstrap mode — `POST /api/v1/tokens` to mint your first bearer
+token, paste it into the UI, done.
+
+Prerequisite: the device needs to be rooted and have `/data/hacks/`
+provisioned (bin/, var/, etc/, init/, web/). See
+[`docs/LEARNINGS.md`](docs/LEARNINGS.md) for device-access details.
+
+## Build from source
+
+Needs the Go 1.22+ toolchain:
+
+```sh
+cd backend
+CGO_ENABLED=0 GOARCH=arm GOARM=7 GOOS=linux go build -o orbix-api .
+
+cd ../schedule-daemon
+CGO_ENABLED=0 GOARCH=arm GOARM=7 GOOS=linux go build -o orbix-schedule .
+```
+
+Rebuilding `ipcs_trace.so` (dev-only LD_PRELOAD shim for
+reverse-engineering new endpoints) has three distinct toolchain
+gotchas — see [`docs/LEARNINGS.md`](docs/LEARNINGS.md). The default
+release tarball ships a pre-built copy at
+`qcmap-bridge/prebuilt/ipcs_trace.so`.
+
+GitHub Actions cross-builds + attaches a release tarball on every
+`v*` tag push via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+## Repository layout
 
 | path | what |
 |---|---|
-| `client/` | Python admin-API client (`rc_api.py`) and one-shot config scripts |
-| `screens/` | C source for the fb0 daemon (QR + pixel art + spiral) and the idle watcher |
-| `pixelart/` | Procedural RGB565 generator + stock assets |
-| `init/` | SysV init hook (`hacks.sh`) installed as `/etc/rc5.d/S99hacks` |
-| `host/` | Host-side helpers (file push, open shell, etc.) |
-| `docs/` | Current-state notes |
+| `backend/`           | `orbix-api`: Go HTTP server; one file per feature; `ipcs/` is the direct-to-cpe_daemon IPC client |
+| `frontend/`          | Preact + HTM admin UI, no build step, Cisco-Linksys-ca.-2004 aesthetic |
+| `schedule-daemon/`   | `orbix-schedule`: evaluates `wifi-schedule.json` on 1-min ticks |
+| `qcmap-bridge/`      | LD_PRELOAD trace shim + its captures (the source of truth for every native IPC call); the `qcmap_bridge` CGO path here is a documented dead end |
+| `init/hacks.sh`      | SysV init hook that starts/stops the whole stack |
+| `scripts/`           | On-device capture helper + build scripts |
+| `kernel-work/`       | Kernel + out-of-tree module builds (WireGuard etc.) |
+| `kmod/`              | Pre-built kernel modules shipped to `/data/hacks/kmod/` |
+| `pixelart/`          | RGB565 image generator for the LCD screensaver |
+| `screens/`           | C source for the fb0 daemon (QR + screensaver) |
+| `host/`              | Host-side helpers (file push, SSH) |
+| `docs/`              | STATUS (what's shipped), SCOPE (why), LEARNINGS (how/gotchas) |
 
-## Build
+## Docs
 
-```sh
-make           # cross-compile all ARMv7 static binaries into build/
-make pixelart  # regenerate the demo pixel art RGB565 files
-```
-
-The host must have Nix with a usable `pkgsCross.armv7l-hf-multiplatform.pkgsStatic` toolchain.
-
-## Device install (iterative)
-
-Open a root shell on the device first (`scripts/orbic-open-shell.py` from
-`doublegate/Orbic-Rayhunter`), then push binaries into `/data/hacks/bin/` via SSH or
-`host/push-file.sh`. Reboot-persistence is via `/etc/rc5.d/S99hacks` -> `/data/hacks/init/hacks.sh`.
-
-## Firmware image
-
-Not yet. Once the per-feature tooling is stable we bundle `/data/hacks` into the rootfs
-of a flashable image. The stock "Local Update" admin endpoint is the first-choice flash path;
-Qualcomm EDL (`05c6:9008`) is the recovery net.
+- [`docs/STATUS.md`](docs/STATUS.md) — authoritative state-of-shipped; backlog with capture-blocked and design-blocked items called out
+- [`docs/SCOPE.md`](docs/SCOPE.md) — design intent, aesthetic, scoping rationale (164 vs 35)
+- [`docs/LEARNINGS.md`](docs/LEARNINGS.md) — operational knowledge: device access, cross-compile walls, dead ends, RE references, the capture→port workflow
 
 ## Non-goals
 
-- Modifying the modem firmware (NEVER touch that; Verizon SIM activation is tied to it)
-- Replacing QCMAP (Qualcomm's device-management binary; it stays)
+- Modifying the modem firmware (never touch that — Verizon SIM
+  activation is tied to it)
+- Replacing QCMAP (Qualcomm's device-management binary — it stays and
+  does the heavy lifting; `orbix-api` is a thin shim that calls into
+  cpe_daemon's IPC)
 
+## License
+
+TBD.
