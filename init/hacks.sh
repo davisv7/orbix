@@ -8,9 +8,21 @@ MARKER="# --- orbic hacks adblock block ---"
 mkdir -p "$HACKS/var" "$HACKS/etc"
 log() { echo "$(date -Iseconds) $*" >> "$LOG"; }
 
+# True iff <pidfile> names a pid that is alive AND whose /proc/<pid>/comm
+# matches <name>. Guards against pidfile survival across reboots where the
+# recorded PID has been recycled by some other process.
+is_alive() {
+  local pidf="$1" name="$2" pid
+  [ -f "$pidf" ] || return 1
+  pid=$(cat "$pidf" 2>/dev/null)
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ "$(cat /proc/$pid/comm 2>/dev/null)" = "$name" ]
+}
+
 # dropbear SSH
 start_dropbear() {
-  [ -f "$HACKS/var/dropbear.pid" ] && kill -0 "$(cat $HACKS/var/dropbear.pid)" 2>/dev/null && return 0
+  is_alive "$HACKS/var/dropbear.pid" dropbear && return 0
   "$HACKS/bin/dropbear" \
     -r "$HACKS/etc/dropbear/dropbear_ed25519_host_key" \
     -r "$HACKS/etc/dropbear/dropbear_rsa_host_key" \
@@ -24,7 +36,7 @@ stop_dropbear() {
 
 # orbix-schedule -> wifi schedule enforcer
 start_schedule() {
-  [ -f "$HACKS/var/schedule.pid" ] && kill -0 "$(cat $HACKS/var/schedule.pid)" 2>/dev/null && return 0
+  is_alive "$HACKS/var/schedule.pid" orbix-schedule && return 0
   [ -x "$HACKS/bin/orbix-schedule" ] || return 0
   "$HACKS/bin/orbix-schedule" >>"$HACKS/var/schedule.log" 2>&1 &
   echo $! > "$HACKS/var/schedule.pid"
@@ -37,7 +49,7 @@ stop_schedule() {
 
 # idled -> screensaver
 start_idled() {
-  [ -f "$HACKS/var/idled.pid" ] && kill -0 "$(cat $HACKS/var/idled.pid)" 2>/dev/null && return 0
+  is_alive "$HACKS/var/idled.pid" orbic-idled && return 0
   "$HACKS/bin/orbic-idled" --idle=60 >/dev/null 2>>"$LOG" &
   echo $! > "$HACKS/var/idled.pid"
   log "idled started pid=$!"
@@ -77,7 +89,7 @@ start_goahead() {
 
 # orbix-api
 start_orbix_api() {
-  [ -f "$HACKS/var/orbix-api.pid" ] && kill -0 "$(cat $HACKS/var/orbix-api.pid)" 2>/dev/null && return 0
+  is_alive "$HACKS/var/orbix-api.pid" orbix-api && return 0
   "$HACKS/bin/orbix-api" -addr :80 -root "$HACKS/web" \
     >>"$HACKS/var/orbix-api.log" 2>&1 &
   echo $! > "$HACKS/var/orbix-api.pid"
@@ -184,6 +196,19 @@ ensure_dnsmasq_hook() {
   { echo; echo "$MARKER"; echo "addn-hosts=$ADBLOCK_HOSTS"; } >> "$DNSMASQ_CONF"
   log "added dnsmasq adblock hook"
 }
+# Append two INPUT rules idempotently. QCMAP's stock chain is policy DROP
+# with an explicit `ACCEPT -i bridge0` for LAN; we add wg0 ingress and WG
+# handshake. Under CGNAT the handshake rule is a no-op (carrier NATs the
+# packet away before we see it) but it's correct if a future SIM/plan ever
+# gives us a routable address.
+ensure_firewall() {
+  iptables -C INPUT -i wg0 -j ACCEPT 2>/dev/null \
+    || iptables -A INPUT -i wg0 -j ACCEPT
+  iptables -C INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null \
+    || iptables -A INPUT -p udp --dport 51820 -j ACCEPT
+  log "firewall: wg0 + udp/51820 INPUT rules asserted"
+}
+
 adblock_reload() {
   ensure_adblock_hosts; ensure_dnsmasq_hook
   local PID; PID=$(cat /data/dnsmasq.pid 2>/dev/null)
@@ -203,16 +228,24 @@ case "$1" in
     start_idled
     start_schedule
     start_wireguard
+    ensure_firewall
     ;;
   stop)    stop_schedule; stop_idled; stop_orbix_api; stop_dropbear; stop_wireguard; start_goahead ;;
   restart) $0 stop; sleep 1; $0 start ;;
   status)
-    for svc in dropbear idled orbix-api schedule; do
-      pidf="$HACKS/var/${svc}.pid"
-      if [ -f "$pidf" ] && kill -0 "$(cat $pidf)" 2>/dev/null; then
-        echo "$svc: running (pid $(cat $pidf))"
+    # svc-label  pidfile-stem  /proc/comm
+    for row in \
+      "dropbear   dropbear   dropbear"       \
+      "idled      idled      orbic-idled"    \
+      "orbix-api  orbix-api  orbix-api"      \
+      "schedule   schedule   orbix-schedule" \
+    ; do
+      set -- $row; label=$1; stem=$2; comm=$3
+      pidf="$HACKS/var/${stem}.pid"
+      if is_alive "$pidf" "$comm"; then
+        echo "$label: running (pid $(cat $pidf))"
       else
-        echo "$svc: stopped"
+        echo "$label: stopped"
       fi
     done
     if grep -qF "$GOAHEAD_NOOP_MARKER" "$GOAHEAD_WRAPPER" 2>/dev/null; then
