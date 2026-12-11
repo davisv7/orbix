@@ -123,4 +123,4 @@ GitHub Actions cross-builds + attaches a release tarball on every
 
 ## License
 
-TBD.
+[MIT](LICENSE).
