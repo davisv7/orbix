@@ -82,6 +82,25 @@ func rewriteGoaheadAuthPassword(newPlaintext string) error {
 	return os.Rename(tmp, goaheadAuthFile)
 }
 
+// readGoaheadAuthHash returns the md5 password hash from the first `user`
+// line in auth.txt. The caller compares md5(presented) against this.
+// Returns an error if the file is unreadable or has no user line.
+func readGoaheadAuthHash() (string, error) {
+	b, err := os.ReadFile(goaheadAuthFile)
+	if err != nil { return "", fmt.Errorf("read auth.txt: %w", err) }
+	for _, ln := range strings.Split(string(b), "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "#") { continue }
+		if !strings.HasPrefix(t, "user ")       { continue }
+		for _, p := range strings.Fields(ln) {
+			if strings.HasPrefix(p, "password=") {
+				return strings.TrimPrefix(p, "password="), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no user line with password= in %s", goaheadAuthFile)
+}
+
 // --- Privacy: CWMP (TR-069) + OMA-DM ---
 //
 // Both are governed by XML config on disk. Writing an empty URL / server

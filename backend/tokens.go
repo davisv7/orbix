@@ -1,7 +1,9 @@
-// API tokens: bearer tokens for scripted access to /api/v1.
-// Stored at /data/hacks/etc/tokens.json. Not yet enforced on the API
-// surface (anonymous local-only access today); flipping the switch
-// requires only wrapping the mux handler with checkAuth.
+// API tokens: bearer tokens for scripted access to /api/v1 and session
+// tokens minted by the password-login flow (see auth.go).
+//
+// Storage: /data/hacks/etc/tokens.json. The file is fail-closed: a parse
+// error is surfaced via tokensLoadStatus() so the middleware can return
+// 503 instead of silently zeroing the auth set.
 package main
 
 import (
@@ -20,28 +22,55 @@ const tokensFile = "/data/hacks/etc/tokens.json"
 type token struct {
 	Name    string `json:"name"`
 	Created string `json:"created"`
-	Scope   string `json:"scope"`   // reserved; always "admin" for now
+	Scope   string `json:"scope"`             // reserved; always "admin" for now
+	Expires string `json:"expires,omitempty"` // RFC3339; empty = never
 }
 
 var (
-	tokMu  sync.RWMutex
-	tokens = map[string]token{}
-	tokLoaded bool
+	tokMu      sync.RWMutex
+	tokens     = map[string]token{}
+	tokLoaded  bool
+	tokLoadErr error
 )
 
+// loadTokens reads tokens.json on first call. File missing → empty map,
+// no error. File present but unparsable → tokLoadErr set, callers should
+// refuse to proceed (fail-closed).
 func loadTokens() {
 	tokMu.Lock(); defer tokMu.Unlock()
 	if tokLoaded { return }
 	tokLoaded = true
-	b, _ := os.ReadFile(tokensFile)
-	_ = json.Unmarshal(b, &tokens)
+	b, err := os.ReadFile(tokensFile)
+	if err != nil {
+		if !os.IsNotExist(err) { tokLoadErr = err }
+		return
+	}
+	if err := json.Unmarshal(b, &tokens); err != nil {
+		tokens = map[string]token{} // don't leak a half-parsed map
+		tokLoadErr = err
+	}
 }
-func saveTokens() error {
+
+// tokensLoadStatus returns nil if tokens are loaded cleanly (including a
+// missing file), non-nil if the file exists but failed to parse.
+func tokensLoadStatus() error {
+	loadTokens()
 	tokMu.RLock(); defer tokMu.RUnlock()
-	b, err := json.MarshalIndent(tokens, "", "  "); if err != nil { return err }
+	return tokLoadErr
+}
+
+// saveTokensLocked writes the current tokens map to disk atomically.
+// Caller must hold tokMu (either read or write lock).
+func saveTokensLocked() error {
+	b, err := json.MarshalIndent(tokens, "", "  ")
+	if err != nil { return err }
 	tmp := tokensFile + ".tmp"
 	if err := os.WriteFile(tmp, b, 0600); err != nil { return err }
 	return os.Rename(tmp, tokensFile)
+}
+func saveTokens() error {
+	tokMu.RLock(); defer tokMu.RUnlock()
+	return saveTokensLocked()
 }
 
 func genToken() string {
@@ -54,6 +83,7 @@ type tokenRow struct {
 	Token   string `json:"token"`
 	Name    string `json:"name"`
 	Created string `json:"created"`
+	Expires string `json:"expires,omitempty"`
 }
 
 func tokensHandler(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +93,12 @@ func tokensHandler(w http.ResponseWriter, r *http.Request) {
 		var out []tokenRow
 		tokMu.RLock()
 		for k, v := range tokens {
-			out = append(out, tokenRow{Token: k[:12] + "..." + k[len(k)-4:], Name: v.Name, Created: v.Created})
+			out = append(out, tokenRow{
+				Token:   k[:12] + "..." + k[len(k)-4:],
+				Name:    v.Name,
+				Created: v.Created,
+				Expires: v.Expires,
+			})
 		}
 		tokMu.RUnlock()
 		writeJSON(w, 200, out)
@@ -76,8 +111,9 @@ func tokensHandler(w http.ResponseWriter, r *http.Request) {
 		if tk == "" { writeErr(w, 500, "rng failed"); return }
 		tokMu.Lock()
 		tokens[tk] = token{Name: in.Name, Created: time.Now().UTC().Format(time.RFC3339), Scope: "admin"}
+		err := saveTokensLocked()
 		tokMu.Unlock()
-		if err := saveTokens(); err != nil { writeErr(w, 500, err.Error()); return }
+		if err != nil { writeErr(w, 500, err.Error()); return }
 		// return full token once; user must save it
 		writeJSON(w, 200, map[string]any{"token": tk, "name": in.Name, "note": "This is the only time the full token is shown. Save it now."})
 	case "DELETE":
@@ -87,8 +123,9 @@ func tokensHandler(w http.ResponseWriter, r *http.Request) {
 		for k := range tokens {
 			if strings.HasPrefix(k, prefix) { delete(tokens, k) }
 		}
+		err := saveTokensLocked()
 		tokMu.Unlock()
-		saveTokens()
+		if err != nil { writeErr(w, 500, err.Error()); return }
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	default:
 		writeErr(w, 405, "GET/POST/DELETE")

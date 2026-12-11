@@ -3,25 +3,16 @@ import { useState, useEffect, useCallback } from "preact/hooks";
 import htm from "htm/preact";
 const html = htm.bind(h);
 
-const AUTH_KEY = "orbix.token";
-function getStoredToken() {
-  try { return localStorage.getItem(AUTH_KEY) || ""; } catch { return ""; }
-}
-function setStoredToken(t) {
-  try { if (t) localStorage.setItem(AUTH_KEY, t); else localStorage.removeItem(AUTH_KEY); } catch {}
-}
-// auth gate state (set once at boot, flipped by j() when it sees a 401)
+// Auth state: cookie-based. The orbix_session cookie is HttpOnly so JS
+// can't read it; we track "are we signed in?" by watching for 401s from j().
 let authNeeded = false;
 let authNotify = () => {};
 async function j(path, opts) {
   opts = opts || {};
-  const headers = { ...(opts.headers || {}) };
-  const tok = getStoredToken();
-  if (tok) headers["X-Orbix-Token"] = tok;
-  const r = await fetch(path, { cache: "no-store", ...opts, headers });
+  const r = await fetch(path, { cache: "no-store", credentials: "same-origin", ...opts });
   if (r.status === 401) {
     authNeeded = true; authNotify();
-    throw new Error(`${path}: 401 (auth required)`);
+    throw new Error(`${path}: 401 (login required)`);
   }
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   const ct = r.headers.get("content-type") || "";
@@ -84,7 +75,6 @@ function Topbar({ info, health, stats }) {
   const doLogout = async () => {
     if (!confirm("Log out of this orbix session?")) return;
     try { await j("/api/v1/auth/logout", { method: "POST" }); } catch {}
-    setStoredToken("");
     location.reload();
   };
   return html`
@@ -96,7 +86,7 @@ function Topbar({ info, health, stats }) {
         <span class="chip">MEM<b>${stats ? fmtBytes(stats.memTotalKB - stats.memAvailKB) + "/" + fmtBytes(stats.memTotalKB) : "—"}</b></span>
         <span class="chip">BATT<b>${batt ? batt.levelPct + "%" : "—"}</b></span>
         <span class="chip">API<b>${health?.uptime ?? "—"}</b></span>
-        ${getStoredToken() ? html`<a class="chip" href="#" onClick=${e => { e.preventDefault(); doLogout(); }}>LOGOUT</a>` : null}
+        <a class="chip" href="#" onClick=${e => { e.preventDefault(); doLogout(); }}>LOGOUT</a>
       </div>
     </div>`;
 }
@@ -689,7 +679,7 @@ function Display() {
         <tbody>
           ${(data.available || []).map(n => html`
             <tr>
-              <td><img src="/api/v1/display/pixelart/${encodeURIComponent(n)}.png?token=${encodeURIComponent(getStoredToken())}" alt="${n}" style="width:64px;height:64px;image-rendering:pixelated;background:#eee" onError=${e => e.target.style.display='none'} /></td>
+              <td><img src="/api/v1/display/pixelart/${encodeURIComponent(n)}.png" alt="${n}" style="width:64px;height:64px;image-rendering:pixelated;background:#eee" onError=${e => e.target.style.display='none'} /></td>
               <td><code>${n}</code></td>
               <td><input type="checkbox" checked=${enabledSet.has(n)} onChange=${() => toggleArt(n)} /></td>
             </tr>`)}
@@ -818,14 +808,10 @@ function Tokens() {
   return html`
     <div class="pane">
       <h1>API tokens</h1>
-      <p>Bearer tokens for scripted access to <code>/api/v1/*</code>. Auth is
-         enforced once at least one token exists; delete <code>/data/hacks/etc/tokens.json</code>
-         on the device to drop back into bootstrap mode if you get locked out.</p>
-      <div class="field"><label>Active token (this browser)</label>
-        <input type="password" value=${getStoredToken()}
-               onInput=${e => setStoredToken(e.currentTarget.value.trim())}
-               placeholder="orbix_… (paste one from below to sign this browser in)"
-               style="font-family:monospace;" /></div>
+      <p>Bearer tokens for scripted access to <code>/api/v1/*</code>. This browser
+         is signed in via session cookie (from the admin password); tokens here
+         are only needed for curl/scripts. Pass as
+         <code>Authorization: Bearer orbix_…</code> or <code>X-Orbix-Token</code>.</p>
       <h2>Existing</h2>
       ${rows.length === 0 ? html`<p class="status-off">No tokens yet.</p>` : html`
         <table class="table">
@@ -853,9 +839,6 @@ function Tokens() {
         <div class="err">Save this now; it will not be shown again.</div>
         <pre style="font: 11px var(--mono); background: #f4f6fb; padding: 10px; border: 1px solid var(--rule); user-select:all">${newTok.token}</pre>
         <p>Use: <code>Authorization: Bearer ${newTok.token}</code></p>
-        <button class="btn primary" onClick=${() => { setStoredToken(newTok.token); alert("Saved as the active token for this browser."); }}>
-          Use this token in this browser
-        </button>
       `}
     </div>`;
 }
@@ -1088,24 +1071,47 @@ function Wireguard() {
     </div>`;
 }
 
-/* ---------- Router ---------- */
-function AuthBanner({ onSaved }) {
-  const [v, setV] = useState("");
+/* ---------- Login ---------- */
+function Login({ onSignedIn }) {
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!pw || busy) return;
+    setBusy(true); setErr("");
+    try {
+      const r = await fetch("/api/v1/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pw }),
+      });
+      if (r.status === 401) { setErr("Incorrect password."); return; }
+      if (!r.ok) { setErr(`Login failed (${r.status}).`); return; }
+      onSignedIn();
+    } catch (e) {
+      setErr("Network error: " + e);
+    } finally {
+      setBusy(false);
+    }
+  };
   return html`
-    <div class="pane auth-banner">
-      <h2>API token required</h2>
-      <p>This orbix has at least one token configured. Paste one to continue.
-         If you've lost all tokens, SSH into the box and
-         <code>rm /data/hacks/etc/tokens.json</code> to drop back into bootstrap mode.</p>
-      <div class="row">
-        <input type="password" placeholder="orbix_…" value=${v}
-               onInput=${e => setV(e.currentTarget.value)}
-               style="flex:1; font-family:monospace;" />
-        <button class="btn-primary" disabled=${!v.trim()}
-                onClick=${() => { setStoredToken(v.trim()); onSaved(); }}>
-          Save and retry
+    <div class="pane login-pane" style="max-width:360px;margin:60px auto;">
+      <h1 style="margin:0 0 4px">orbix</h1>
+      <p style="color:var(--muted);margin:0 0 16px">Sign in with the device admin password.</p>
+      <form onSubmit=${submit}>
+        <div class="field">
+          <label>Password</label>
+          <input type="password" autoFocus value=${pw}
+                 onInput=${e => setPw(e.currentTarget.value)}
+                 autoComplete="current-password" />
+        </div>
+        ${err && html`<p class="err" style="margin:6px 0">${err}</p>`}
+        <button class="btn primary" type="submit" disabled=${!pw || busy}>
+          ${busy ? "Signing in…" : "Sign in"}
         </button>
-      </div>
+      </form>
     </div>`;
 }
 
@@ -1149,6 +1155,10 @@ function App() {
 
   const onNav = (id) => { location.hash = id; setPage(id); };
 
+  if (needsAuth) {
+    return html`<${Login} onSignedIn=${() => { authNeeded = false; setNeedsAuth(false); location.reload(); }} />`;
+  }
+
   let content;
   switch (page) {
     case "home":    content = html`<${Home}    info=${info} stats=${stats} wifi=${wifi} />`; break;
@@ -1180,7 +1190,6 @@ function App() {
     <div class="layout">
       <${Sidebar} active=${page} onNav=${onNav} />
       <main class="content">
-        ${needsAuth && html`<${AuthBanner} onSaved=${() => { authNeeded = false; setNeedsAuth(false); location.reload(); }} />`}
         ${err && html`<div class="pane"><p class="err">${err}</p></div>`}
         ${content}
       </main>

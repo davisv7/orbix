@@ -12,25 +12,21 @@ import (
 
 // POST /api/v1/auth/logout
 //
-// Invalidates the bearer token used to make this request. Idempotent:
-// if the token is already gone the handler still returns 204.
-//
-// The frontend is responsible for clearing its local-storage copy;
-// server-side this just removes the entry so it can't authenticate
-// future requests.
+// Invalidates the session token used to make this request and clears
+// the browser cookie. Idempotent — returns 204 if there's nothing to
+// do (expired cookie, bearer already revoked, etc).
 func authLogoutHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" { writeErr(w, 405, "POST only"); return }
 	tok := tokenFromRequest(r)
+	clearSessionCookie(w)
 	if tok == "" {
-		// Nothing to invalidate; treat as already-logged-out.
 		w.WriteHeader(204); return
 	}
 	loadTokens()
 	tokMu.Lock()
 	_, present := tokens[tok]
-	if present { delete(tokens, tok) }
+	if present { delete(tokens, tok); _ = saveTokensLocked() }
 	tokMu.Unlock()
-	if present { _ = saveTokens() }
 	writeJSON(w, 200, map[string]any{"revoked": present})
 }
 
